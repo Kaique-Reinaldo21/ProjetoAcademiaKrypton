@@ -6719,7 +6719,7 @@
                   "tipoPlano": { "type": "string", "enum": ["basico", "pro", "elite"] },
                   "unidade_id": { "type": "integer", "minimum": 1, "description": "Obrigatória para o plano Básico." },
                   "metodo": { "type": "string", "enum": ["qr_krypton", "mercadopago_simulado"] },
-                  "confirmacao": { "type": "boolean", "const": true },
+                  "confirmacao": { "type": "boolean", "enum": [true] },
                   "revisao": { "type": "string", "description": "Token assinado retornado por /revisar; expira em cinco minutos e vincula a tentativa aos dados revisados." }
                 }
               }
@@ -6752,7 +6752,7 @@
         "operationId": "confirmarMatriculaPresencialSimulada",
         "security": [{ "cookieAuth": [] }, { "bearerAuth": [] }],
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["acao", "confirmacao"], "properties": { "acao": { "type": "string", "enum": ["aprovar", "pendente", "recusar"] }, "confirmacao": { "type": "boolean", "const": true } } } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["acao", "confirmacao"], "properties": { "acao": { "type": "string", "enum": ["aprovar", "pendente", "recusar"] }, "confirmacao": { "type": "boolean", "enum": [true] } } } } } },
         "responses": { "200": { "description": "Estado simulado da tentativa." }, "403": { "description": "Papel, origem ou operador incompatível." }, "404": { "description": "Tentativa não encontrada." } }
       }
     },

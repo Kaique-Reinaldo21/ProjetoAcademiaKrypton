@@ -71,8 +71,8 @@ test('matrícula simulada inicia pendente e exige operador, origem e confirmaç�
     checkout_tentativas: { async findUnique() { return { ...tentativa }; } },
   };
   const router = criarRotasProfissionais({ autenticar: (_req, _res, next) => next(), servico: {}, db,
-    metodosCheckout: { async resumo(tipo) { return { tipo, valor_centavos: 24900 }; }, async iniciar() { return { tentativaId: tentativa.id, url: '/checkout-demo.html' }; }, async simularResposta() { decisoes++; return { status: 'approved' }; } },
-    checkoutDemo: { async decidir(_id, _tentativa, acao) { decisoes++; tentativa.status = acao === 'aprovar' ? 'confirmado' : 'recusado'; return { status: acao === 'aprovar' ? 'approved' : 'rejected' }; } },
+    metodosCheckout: { async resumo(tipo) { return { tipo, valor_centavos: 24900 }; }, async iniciar(_id, _tipo, _unidade, _metodo, registrar) { await registrar(db, tentativa.id); return { tentativaId: tentativa.id, url: '/checkout-demo.html' }; }, async simularResposta() { decisoes++; return { status: 'approved' }; } },
+    checkoutDemo: { async decidir(_id, _tentativa, acao) { decisoes++; await db.auditoria_contas.updateMany({ where: { evento: evento.evento }, data: { evento: 'mat-ok:' + tentativa.id.replaceAll('-', '') } }); tentativa.status = acao === 'aprovar' ? 'confirmado' : 'recusado'; return { status: acao === 'aprovar' ? 'approved' : 'rejected' }; } },
     notificacoes: { listar: async () => ({}), marcar: async () => true },
   });
   async function request(path, role, body, origin = 'https://app.example.test', id = 4) {

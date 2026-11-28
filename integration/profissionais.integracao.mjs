@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import express from 'express';
@@ -14,6 +15,9 @@ test('perfis, agenda, fichas e worker persistem em MySQL descartável', async t 
   assert.equal([...url.searchParams.keys()].join(), 'socket');
   assert.equal(process.env.NODE_ENV, 'test');
 
+  const executarSql = sql => execFileSync('mysql',
+    ['--no-defaults', '--protocol=SOCKET', '--socket=' + socket, '-uroot', url.pathname.slice(1), '-e', sql],
+    { env: { ...process.env, MYSQL_TEST_LOGIN_FILE: socket + '.cnf' } });
   const db = new PrismaClient();
   const [{ caminho, semRede }] = await db.$queryRaw`SELECT @@socket AS caminho, @@skip_networking AS semRede`;
   assert.equal(caminho, socket);
@@ -32,9 +36,9 @@ test('perfis, agenda, fichas e worker persistem em MySQL descartável', async t 
   host.use(express.json());
   const checkoutRecepcao = criarServicoDemo(db, () => {});
   host.use('/profissionais', criarRotasProfissionais({ checkoutDemo: checkoutRecepcao,
-    metodosCheckout: { resumo: tipo => ({ tipo, valor_centavos: 8900 }), iniciar: (usuarioId, tipo, unidade, metodo) => {
+    metodosCheckout: { resumo: tipo => ({ tipo, valor_centavos: 8900 }), iniciar: (usuarioId, tipo, unidade, metodo, registrar) => {
       assert.equal(metodo, 'qr_krypton');
-      return checkoutRecepcao.iniciar(usuarioId, tipo, unidade);
+      return checkoutRecepcao.iniciar(usuarioId, tipo, unidade, registrar);
     } },
     db }));
   host.use('/auth', authRoutes);
@@ -178,7 +182,17 @@ test('perfis, agenda, fichas e worker persistem em MySQL descartável', async t 
   await api(r, '/recepcao/matricula-simulada', 'POST', { aluno_id: b.id, tipoPlano: 'basico', unidade_id: unidade.id, metodo: 'qr_krypton', confirmacao: false }, 400);
   const dadosMatricula = { aluno_id: b.id, tipoPlano: 'basico', unidade_id: unidade.id, metodo: 'qr_krypton' };
   const revisaoMatricula = await api(r, '/recepcao/matricula-simulada/revisar', 'POST', dadosMatricula);
-  const matricula = await api(r, '/recepcao/matricula-simulada', 'POST', { ...dadosMatricula, revisao: revisaoMatricula.revisao, confirmacao: true }, 201);
+  const corpoMatricula = { ...dadosMatricula, revisao: revisaoMatricula.revisao, confirmacao: true };
+  executarSql(`CREATE TRIGGER falha_auditoria_inicio BEFORE INSERT ON auditoria_contas
+    FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'falha de teste'`);
+  try {
+    await api(r, '/recepcao/matricula-simulada', 'POST', corpoMatricula, 500);
+    assert.equal(await db.checkout_tentativas.count({ where: { usuario_id: b.id } }), 0);
+    assert.equal(await db.transacoes_pagamento.count({ where: { usuario_id: b.id } }), 0);
+  } finally {
+    executarSql(`DROP TRIGGER falha_auditoria_inicio`);
+  }
+  const matricula = await api(r, '/recepcao/matricula-simulada', 'POST', corpoMatricula, 201);
   assert.equal(matricula.origem, 'demo');
   assert.equal((await api(r, '/recepcao/matricula-simulada/pendentes')).tentativas.some(t => t.id === matricula.tentativaId), true,
     'a recepção consegue recuperar a própria tentativa após recarregar a página');
@@ -188,6 +202,17 @@ test('perfis, agenda, fichas e worker persistem em MySQL descartável', async t 
   assert.equal(tentativaMatricula.status, 'pendente');
   assert.equal(transacaoMatricula.status, 'pending');
   assert.equal(await db.planos.count({ where: { usuario_id: b.id, ativo: true } }), 0);
+  executarSql(`CREATE TRIGGER falha_auditoria_fim BEFORE UPDATE ON auditoria_contas
+    FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'falha de teste'`);
+  try {
+    await api(r, `/recepcao/matricula-simulada/${matricula.tentativaId}/confirmar`, 'POST', { acao: 'aprovar', confirmacao: true }, 500);
+    assert.equal((await db.checkout_tentativas.findUnique({ where: { id: matricula.tentativaId } })).status, 'pendente');
+    assert.equal((await db.transacoes_pagamento.findFirst({ where: { tentativa_id: matricula.tentativaId } })).status, 'pending');
+    assert.equal(await db.planos.count({ where: { usuario_id: b.id } }), 0);
+    assert.ok(await db.auditoria_contas.findUnique({ where: { id: auditoriaIniciada.id } }));
+  } finally {
+    executarSql(`DROP TRIGGER falha_auditoria_fim`);
+  }
   const confirmacaoMatricula = await api(r, `/recepcao/matricula-simulada/${matricula.tentativaId}/confirmar`, 'POST', { acao: 'aprovar', confirmacao: true });
   assert.equal(confirmacaoMatricula.status, 'approved');
   const auditoriaMatricula = await db.auditoria_contas.findFirst({ where: { usuario_id: b.id, evento: 'mat-ok:' + matricula.tentativaId.replaceAll('-', '') } });

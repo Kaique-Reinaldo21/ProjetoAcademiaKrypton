@@ -42,10 +42,10 @@ async function abrir(usuarioId, tipo, unidadeId) {
   return { url: '/checkout-demo.html?' + params };
 }
 
-function iniciar(usuarioId, tipo, unidadeId, metodo = 'qr_krypton') {
+function iniciar(usuarioId, tipo, unidadeId, metodo = 'qr_krypton', registrarInicio) {
   resumo(tipo);
-  if (metodo === 'qr_krypton') return servicoDemo.iniciar(usuarioId, tipo, unidadeId);
-  if (metodo === 'mercadopago_simulado') return mercadoPago.iniciarCheckout(usuarioId, tipo, unidadeId);
+  if (metodo === 'qr_krypton') return servicoDemo.iniciar(usuarioId, tipo, unidadeId, registrarInicio);
+  if (metodo === 'mercadopago_simulado') return mercadoPago.iniciarCheckout(usuarioId, tipo, unidadeId, registrarInicio);
   throw new ErroCheckout('Selecione um método de pagamento válido.');
 }
 

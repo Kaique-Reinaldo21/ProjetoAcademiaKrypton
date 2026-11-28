@@ -12,6 +12,7 @@ import { ErroCheckout } from '../services/checkout.service.js';
 import { checkoutMetodos } from '../services/checkout-metodos.service.js';
 import { emTesteMercadoPago } from '../config/mercadopago-teste.js';
 import { criarRotasDocumentos } from './documentos-profissionais.routes.js';
+import { eventoInicioMatricula, eventoFimMatricula } from '../services/auditoria-matricula.service.js';
 import { dataHojeAcademia, exigirPlanoAtivo } from '../services/elegibilidade-aluno.service.js';
 
 const especialidades = ['personal', 'nutricionista'];
@@ -105,9 +106,10 @@ export function criarRotasProfissionais({ autenticar = auth, servico = criarServ
         ...(body.tipoPlano === 'basico' && { unidade_id: unidadeId }),
       }, select: { id: true } });
       if (matriculaIgual) throw new ErroCheckout('O aluno já possui esta matrícula ativa.', 409);
-      const tentativa = await metodosCheckout.iniciar(usuarioId, body.tipoPlano, unidadeId, body.metodo);
-      const codigoAuditoria = 'mat-' + tentativa.tentativaId.replaceAll('-', '');
-      await db.auditoria_contas.create({ data: { autor_id: operador.id, usuario_id: usuarioId, evento: codigoAuditoria } });
+      const tentativa = await metodosCheckout.iniciar(usuarioId, body.tipoPlano, unidadeId, body.metodo,
+        (tx, id) => tx.auditoria_contas.create({
+          data: { autor_id: operador.id, usuario_id: usuarioId, evento: eventoInicioMatricula(id) },
+        }));
       return res.status(201).json({ ...tentativa, status: 'pendente', origem: body.metodo === 'qr_krypton' ? 'demo' : 'demo_mercadopago' });
     }
     catch (erro) {
@@ -121,17 +123,18 @@ export function criarRotasProfissionais({ autenticar = auth, servico = criarServ
       const operador = await db.usuarios.findFirst({ where: { id: Number(req.usuario.id), role: 'recepcao', profissional_ativo: true }, select: { id: true } });
       if (!operador) throw new ErroCheckout('Operador não autorizado.', 403);
       const iniciadas = await db.auditoria_contas.findMany({ where: { autor_id: operador.id, evento: { startsWith: 'mat-' } },
-        orderBy: { id: 'desc' }, take: 200, select: { usuario_id: true, evento: true } });
-      const alunos = [...new Set(iniciadas.map(item => item.usuario_id))];
-      const tentativas = alunos.length ? await db.checkout_tentativas.findMany({
-        where: { usuario_id: { in: alunos }, metodo: { in: ['qr_krypton', 'mercadopago_simulado'] }, status: { in: ['pendente', 'aguardando'] } },
-        orderBy: { created_at: 'desc' }, take: 100,
+        select: { evento: true } });
+      const ids = iniciadas.flatMap(({ evento }) => {
+        const partes = /^mat-([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/.exec(evento);
+        return partes ? [partes.slice(1).join('-')] : [];
+      });
+      const tentativas = ids.length ? await db.checkout_tentativas.findMany({
+        where: { id: { in: ids }, metodo: { in: ['qr_krypton', 'mercadopago_simulado'] }, status: { in: ['pendente', 'aguardando'] } },
+        orderBy: { created_at: 'desc' },
         select: { id: true, usuario_id: true, tipo: true, unidade_id: true, metodo: true, status: true, created_at: true,
           usuarios: { select: { nome: true } } },
       }) : [];
-      const codigos = new Set(iniciadas.map(item => item.evento));
-      const pendentes = tentativas.filter(item => codigos.has('mat-' + item.id.replaceAll('-', '')))
-        .map(({ usuarios, ...item }) => ({ ...item, aluno: usuarios }));
+      const pendentes = tentativas.map(({ usuarios, ...item }) => ({ ...item, aluno: usuarios }));
       return res.json({ tentativas: pendentes });
     } catch (erro) {
       if (erro instanceof ErroCheckout) return res.status(erro.status).json({ erro: erro.message });
@@ -146,20 +149,19 @@ export function criarRotasProfissionais({ autenticar = auth, servico = criarServ
       const { acao, confirmacao } = req.body || {};
       if (process.env.PAYMENT_MODE !== 'demo' || emTesteMercadoPago()) throw new ErroCheckout('Matrícula simulada disponível somente no modo acadêmico demo.', 403);
       if (confirmacao !== true || !['aprovar', 'pendente', 'recusar'].includes(acao)) throw new ErroCheckout('Confirme uma resposta de pagamento simulado válida.');
-      const tentativa = await db.checkout_tentativas.findUnique({ where: { id: req.params.id }, select: { id: true, usuario_id: true, metodo: true, status: true } });
+      const tentativa = await db.checkout_tentativas.findUnique({ where: { id: req.params.id }, select: { id: true, usuario_id: true, metodo: true } });
       if (!tentativa || !['qr_krypton', 'mercadopago_simulado'].includes(tentativa.metodo)) throw new ErroCheckout('Tentativa de matrícula não encontrada.', 404);
       const operador = await db.usuarios.findFirst({ where: { id: Number(req.usuario.id), role: 'recepcao', profissional_ativo: true }, select: { id: true } });
-      const codigoAuditoria = 'mat-' + tentativa.id.replaceAll('-', '');
-      // A coluna evento é VARCHAR(40); o marcador compacto mantém o vínculo de auditoria dentro do limite.
-      const codigoConcluido = 'mat-ok:' + tentativa.id.replaceAll('-', '');
-      const iniciada = await db.auditoria_contas.findFirst({ where: { autor_id: operador?.id, usuario_id: tentativa.usuario_id, evento: { in: [codigoAuditoria, codigoConcluido] } }, select: { id: true, evento: true } });
-      if (!operador || !iniciada) throw new ErroCheckout('Tentativa não iniciada por esta conta de recepção.', 403);
+      if (!operador) throw new ErroCheckout('Operador não autorizado.', 403);
+      const eventos = [eventoInicioMatricula(tentativa.id), eventoFimMatricula(tentativa.id)];
+      const iniciada = await db.auditoria_contas.findFirst({
+        where: { autor_id: operador.id, usuario_id: tentativa.usuario_id, evento: { in: eventos } },
+        select: { id: true },
+      });
+      if (!iniciada) throw new ErroCheckout('Tentativa não iniciada por esta conta de recepção.', 403);
       let resultado;
       if (tentativa.metodo === 'qr_krypton') resultado = await checkoutDemo.decidir(tentativa.usuario_id, tentativa.id, acao);
       else resultado = await metodosCheckout.simularResposta(tentativa.usuario_id, tentativa.id, acao);
-      if (acao !== 'pendente' && ['pendente', 'aguardando'].includes(tentativa.status)) {
-        await db.auditoria_contas.updateMany({ where: { id: iniciada.id, evento: codigoAuditoria }, data: { evento: codigoConcluido } });
-      }
       const status = resultado.status === 'approved' ? 'approved' : resultado.status === 'rejected' ? 'rejected' : 'pending';
       return res.json({ tentativaId: tentativa.id, status, origem: tentativa.metodo === 'qr_krypton' ? 'demo' : 'demo_mercadopago' });
     } catch (erro) {

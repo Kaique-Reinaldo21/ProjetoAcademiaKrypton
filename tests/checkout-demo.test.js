@@ -66,6 +66,7 @@ function cenario() {
       create: async ({ data }) => { tentativas.push({ ...data }); },
       update: async ({ where, data }) => Object.assign(tentativas.find(t => t.id === where.id), data),
     },
+    auditoria_contas: { updateMany: async () => ({ count: 0 }) },
     transacoes_pagamento: {
       create: async ({ data }) => { const t = { id: transacoes.length + 1, ...data }; transacoes.push(t); return t; },
       findFirst: async ({ where }) => { const t = transacoes.find(x => x.tentativa_id === where.tentativa_id && x.usuario_id === where.usuario_id && x.origem === where.origem); return t && { ...t, tentativa: tentativas.find(x => x.id === t.tentativa_id) }; },

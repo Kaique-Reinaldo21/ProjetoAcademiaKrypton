@@ -1,4 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { concluirAuditoriaMatricula } from './auditoria-matricula.service.js';
+import { dataHojeAcademia } from './elegibilidade-aluno.service.js';
 import prisma from '../lib/prisma.js';
 import { emTesteMercadoPago, validarBancoTesteMercadoPago } from '../config/mercadopago-teste.js';
 import { camposHistoricoPagamento, ErroCheckout } from './checkout.service.js';
@@ -31,7 +33,7 @@ export function validarTlsBanco(env = process.env) {
 }
 
 export function criarServicoDemo(db = prisma, validar = validarSimuladorCheckout) {
-  async function iniciar(usuarioId, tipo, unidadeInformada) {
+  async function iniciar(usuarioId, tipo, unidadeInformada, registrarInicio) {
     validar();
     if (!Object.hasOwn(planos, tipo)) throw new ErroCheckout('Selecione um plano válido.');
     const unidade = tipo === 'basico' ? Number(unidadeInformada) : null;
@@ -45,6 +47,7 @@ export function criarServicoDemo(db = prisma, validar = validarSimuladorCheckout
       if (await tx.checkout_tentativas.findFirst({ where: { usuario_id: aluno.id, status: { in: ['pendente', 'aguardando'] } } })) throw new ErroCheckout('Já existe um checkout em andamento.', 409);
       await tx.checkout_tentativas.create({ data: { id, usuario_id: aluno.id, tipo, unidade_id: unidade, status: 'pendente', metodo: 'qr_krypton' } });
       await tx.transacoes_pagamento.create({ data: { mp_payment_id: 'demo_' + id, usuario_id: aluno.id, tentativa_id: id, valor_centavos: planos[tipo].centavos, moeda: 'BRL', status: 'pending', origem: 'demo' } });
+      await registrarInicio?.(tx, id);
     }, { isolationLevel: 'ReadCommitted' });
     return { url: '/checkout-demo.html?tentativa=' + encodeURIComponent(id), tentativaId: id };
   }
@@ -70,23 +73,27 @@ export function criarServicoDemo(db = prisma, validar = validarSimuladorCheckout
 
   async function aplicarDecisao(tx, transacao, acao) {
     const { tentativa, usuario_id: usuarioId } = transacao;
-    if (transacao.status !== 'pending') return { status: transacao.status };
+    if (transacao.status !== 'pending') {
+      if (acao !== 'pendente') await concluirAuditoriaMatricula(tx, usuarioId, tentativa.id);
+      return { status: transacao.status };
+    }
     if (acao === 'pendente') return { status: 'pending' };
 
     if (acao === 'recusar') {
       await tx.transacoes_pagamento.update({ where: { id: transacao.id }, data: { status: 'rejected', atualizado_em: new Date() } });
       await tx.checkout_tentativas.update({ where: { id: tentativa.id }, data: { status: 'recusado', ...revogarQr } });
+      await concluirAuditoriaMatricula(tx, usuarioId, tentativa.id);
       return { status: 'rejected' };
     }
 
     await tx.planos.updateMany({ where: { usuario_id: usuarioId, ativo: true }, data: { ativo: false } });
-    const inicio = new Date();
-    inicio.setHours(0, 0, 0, 0);
+    const inicio = dataHojeAcademia();
     const vencimento = new Date(inicio);
-    vencimento.setDate(vencimento.getDate() + 30);
+    vencimento.setUTCDate(vencimento.getUTCDate() + 30);
     const plano = await tx.planos.create({ data: { usuario_id: usuarioId, tipo: tentativa.tipo, unidade_id: tentativa.unidade_id, ativo: true, inicio, vencimento } });
     await tx.transacoes_pagamento.update({ where: { id: transacao.id }, data: { status: 'approved', plano_id: plano.id, atualizado_em: new Date() } });
     await tx.checkout_tentativas.update({ where: { id: tentativa.id }, data: { status: 'confirmado', ...revogarQr } });
+    await concluirAuditoriaMatricula(tx, usuarioId, tentativa.id);
     return { status: 'approved' };
   }
 
