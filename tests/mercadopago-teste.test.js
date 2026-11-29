@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { retornoLocalMercadoPago, validarCredencialTesteMercadoPago, validarPagadorTeste, urlExternaMercadoPago } from '../src/config/mercadopago-teste.js';
-import { criarCheckoutAssinatura, obterPagamentoAprovado, consultarFatura, consultarAssinatura, buscarAssinaturasPorPagador } from '../src/gatewary/mercadopago.js';
+import { criarCheckoutAssinatura, obterPagamentoAprovado, diagnosticarPagamento, consultarFatura, consultarAssinatura, buscarAssinaturasPorPagador } from '../src/gatewary/mercadopago.js';
 
 const env = {
   PAYMENT_MODE: 'mp_test', NODE_ENV: 'development',
@@ -41,11 +41,10 @@ test('gateway reutiliza preapproval, envia chave idempotente e só comprova paga
     }
   });
   let chamadas = 0;
-  let live_mode = true;
   let falharCaminho;
-  let moeda = 'BRL';
-  let valor = 89;
-  let reembolso = 0;
+  const pagamentoValido = { id: 1234, live_mode: false, status: 'approved', status_detail: 'accredited',
+    currency_id: 'BRL', transaction_amount: 89, transaction_amount_refunded: 0 };
+  let pagamento = pagamentoValido;
   t.mock.method(globalThis, 'fetch', async (input, options) => {
     chamadas++;
     const url = new URL(input);
@@ -75,21 +74,38 @@ test('gateway reutiliza preapproval, envia chave idempotente e só comprova paga
       }] });
     }
     assert.equal(url.pathname, '/v1/payments/1234');
-    return Response.json({ id: 1234, live_mode, status: 'approved', currency_id: moeda, transaction_amount: valor, transaction_amount_refunded: reembolso });
+    return Response.json(pagamento);
   });
   await assert.rejects(criarCheckoutAssinatura({ tipo: 'basico', email: 'terceiro@example.invalid', tentativaId: 'tentativa-fixture' }),
     { codigo: 'mp_teste_pagador' });
   assert.equal(chamadas, 0);
   assert.equal((await criarCheckoutAssinatura({ tipo: 'basico', email: env.MP_TEST_PAGADOR_EMAIL, tentativaId: 'tentativa-fixture' })).id, 'assinatura-fixture');
-  assert.equal(await obterPagamentoAprovado('assinatura-fixture', 'basico'), null);
-  live_mode = false;
   assert.equal((await obterPagamentoAprovado('assinatura-fixture', 'basico')).id, '1234');
-  for (const [patchMoeda, patchValor, patchReembolso] of [['USD', 89, 0], ['BRL', 149, 0], ['BRL', 89, 10]]) {
-    [moeda, valor, reembolso] = [patchMoeda, patchValor, patchReembolso];
-    assert.equal(await obterPagamentoAprovado('assinatura-fixture', 'basico', { pagamentoId: '1234' }), null);
+  const opcoes = { pagamentoId: '1234' };
+  const diagnosticar = () => diagnosticarPagamento('assinatura-fixture', 'basico', opcoes);
+  for (const [alteracao, falha] of [
+    [{ live_mode: true }, 'live_mode_true'],
+    [{ live_mode: undefined }, 'live_mode_ausente'],
+    [{ live_mode: 'false' }, 'live_mode_invalido'],
+    [{ live_mode: null }, 'live_mode_invalido'],
+    [{ id: 'id-privado@example.invalid' }, 'id_pagamento_divergente'],
+    [{ status: 'pending' }, 'status_nao_aprovado'],
+    [{ status_detail: 'partially_refunded' }, 'status_detail_estorno_parcial'],
+    [{ transaction_amount_refunded: 10 }, 'transaction_amount_refunded_diferente_de_zero_ou_invalido'],
+    [{ transaction_amount_refunded: 'estorno-privado' }, 'transaction_amount_refunded_diferente_de_zero_ou_invalido'],
+    [{ currency_id: 'USD' }, 'currency_id_diferente_de_brl'],
+    [{ transaction_amount: 149 }, 'transaction_amount_divergente'],
+  ]) {
+    pagamento = { ...pagamentoValido, ...alteracao };
+    assert.deepEqual(await diagnosticar(), {
+      pagamento_aprovado: false, motivo: 'pagamento_incompativel', falhas_pagamento: [falha],
+    });
+    assert.equal(await obterPagamentoAprovado('assinatura-fixture', 'basico', opcoes), null);
   }
-  [moeda, valor, reembolso] = ['BRL', 89, 0];
-  assert.equal((await obterPagamentoAprovado('assinatura-fixture', 'basico', { pagamentoId: '1234' })).id, '1234');
+  pagamento = { ...pagamentoValido, status: 'rejected', currency_id: 'USD' };
+  assert.deepEqual((await diagnosticar()).falhas_pagamento, ['status_nao_aprovado', 'currency_id_diferente_de_brl']);
+  pagamento = pagamentoValido;
+  assert.deepEqual(await diagnosticar(), { pagamento_aprovado: true, motivo: 'pagamento_elegivel' });
   const comprovar = () => obterPagamentoAprovado('assinatura-fixture', 'basico');
   for (const [caminho, operacao, consulta] of [
     ['/preapproval/assinatura-fixture', 'consultar_assinatura', () => consultarAssinatura('assinatura-fixture')],

@@ -124,6 +124,10 @@ Se houver erro, compartilhe os campos sanitizados `etapa`, `operacao`, `endpoint
 
 Uma resposta `dados_incompativeis` inclui a validação que falhou. Se a assinatura for válida e autorizada, o diagnóstico distingue uma busca vazia, faturas incompatíveis e um pagamento que não passou nas verificações. Faturas exibe tentativas pendentes vindas do banco local. O extrato passa a exibir a transação aprovada quando a confirmação é gravada.
 
+Quando o diagnóstico retornar `pagamento_incompativel`, consulte `falhas_pagamento`. A lista reúne as regras que falharam nos pagamentos consultados e contém apenas códigos fixos, sem valores retornados pela API. Os códigos `live_mode_true`, `live_mode_ausente` e `live_mode_invalido` distinguem um booleano verdadeiro, a ausência do campo e um valor de outro tipo. A confirmação continua exigindo o booleano `false`.
+
+O guia oficial do Mercado Pago para testar Assinaturas descreve o uso de credenciais de produção de uma aplicação criada pelo **vendedor de teste** com um **comprador de teste**. O guia não especifica qual valor `GET /v1/payments/{id}` devolve em `live_mode` para essa combinação. Use o diagnóstico sobre o pagamento já existente para verificar o campo. [Guia oficial de testes](https://www.mercadopago.com.br/developers/pt/news/2023/11/16/Questions-on-how-to-test-your-integration--)
+
 Para encerrar uma pendência, o Krypton exige confirmação de cancelamento da assinatura e uma resposta válida com total zero de faturas. Faturas existentes e respostas inconclusivas exigem revisão individual.
 
 ## Evidência

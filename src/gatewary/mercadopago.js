@@ -159,6 +159,23 @@ export async function assinaturaSemFaturas(id) {
   return false;
 }
 
+function validarPagamentoTeste(pagamento, idEsperado, valorEsperado) {
+  const falhas = [];
+  if (pagamento.live_mode !== false) {
+    falhas.push(pagamento.live_mode === true ? 'live_mode_true'
+      : !Object.hasOwn(pagamento, 'live_mode') ? 'live_mode_ausente' : 'live_mode_invalido');
+  }
+  if (String(pagamento.id) !== String(idEsperado)) falhas.push('id_pagamento_divergente');
+  if (pagamento.status !== 'approved') falhas.push('status_nao_aprovado');
+  if (pagamento.status_detail === 'partially_refunded') falhas.push('status_detail_estorno_parcial');
+  if (pagamento.transaction_amount_refunded != null && Number(pagamento.transaction_amount_refunded) !== 0) {
+    falhas.push('transaction_amount_refunded_diferente_de_zero_ou_invalido');
+  }
+  if (pagamento.currency_id !== 'BRL') falhas.push('currency_id_diferente_de_brl');
+  if (Number(pagamento.transaction_amount) !== valorEsperado) falhas.push('transaction_amount_divergente');
+  return falhas;
+}
+
 async function verificarPagamentoAssinatura(id, tipo, { pagamentoId } = {}) {
   const plano = PLANOS_MP[tipo];
   if (!plano) return { motivo: 'plano_invalido' };
@@ -169,6 +186,7 @@ async function verificarPagamentoAssinatura(id, tipo, { pagamentoId } = {}) {
       encodeURIComponent(String(id)) + '&limit=100')).results,
   ];
   let motivo = 'faturas_nao_encontradas';
+  const falhasPagamento = new Set();
   for await (const faturas of paginas) {
     if (!Array.isArray(faturas)) return { motivo: 'formato_de_faturas_invalido' };
     if (faturas.length && motivo === 'faturas_nao_encontradas') motivo = 'fatura_elegivel_nao_encontrada';
@@ -183,11 +201,12 @@ async function verificarPagamentoAssinatura(id, tipo, { pagamentoId } = {}) {
 
       if (teste) {
         const pagamento = await apiMercadoPago('consultar_pagamento', '/v1/payments/' + encodeURIComponent(String(faturaPagamentoId)));
-        motivo = 'pagamento_incompativel';
-        if (pagamento.live_mode !== false || String(pagamento.id) !== String(faturaPagamentoId) ||
-            pagamento.status !== 'approved' || pagamento.status_detail === 'partially_refunded' ||
-            (pagamento.transaction_amount_refunded != null && Number(pagamento.transaction_amount_refunded) !== 0) ||
-            pagamento.currency_id !== 'BRL' || Number(pagamento.transaction_amount) !== plano.valor) continue;
+        const falhas = validarPagamentoTeste(pagamento, faturaPagamentoId, plano.valor);
+        if (falhas.length) {
+          motivo = 'pagamento_incompativel';
+          falhas.forEach(falha => falhasPagamento.add(falha));
+          continue;
+        }
       }
       const dataFatura = fatura.date_created ? new Date(fatura.date_created) : null;
       return { motivo: 'pagamento_elegivel', pagamento: {
@@ -196,7 +215,7 @@ async function verificarPagamentoAssinatura(id, tipo, { pagamentoId } = {}) {
       } };
     }
   }
-  return { motivo };
+  return { motivo, ...(falhasPagamento.size && { falhas_pagamento: [...falhasPagamento] }) };
 }
 
 export async function obterPagamentoAprovado(id, tipo, opcoes) {
@@ -204,8 +223,8 @@ export async function obterPagamentoAprovado(id, tipo, opcoes) {
 }
 
 export async function diagnosticarPagamento(id, tipo, opcoes) {
-  const { pagamento, motivo } = await verificarPagamentoAssinatura(id, tipo, opcoes);
-  return { pagamento_aprovado: Boolean(pagamento), motivo };
+  const { pagamento, ...diagnostico } = await verificarPagamentoAssinatura(id, tipo, opcoes);
+  return { pagamento_aprovado: Boolean(pagamento), ...diagnostico };
 }
 
 export async function possuiPagamentoAprovado(id, tipo, opcoes) {

@@ -176,12 +176,18 @@ test('checkout externo local integra APIs com provedor mock e exige pagamento de
   assert.equal(pendencias[0].status, 'pending');
   assert.deepEqual(await chamar(outro, historico, null, 200), []);
   assert.equal(await prisma.transacoes_pagamento.count({ where: { usuario_id: dono.id } }), 0);
+  const { reconciliarCheckout } = await import('../src/services/checkout.service.js');
+  assert.deepEqual(await reconciliarCheckout(tentativa, { dryRun: true }), {
+    status: 'diagnostico', assinatura: 'authorized', pagamento_aprovado: false,
+    motivo: 'pagamento_incompativel', falhas_pagamento: ['live_mode_true'], plano_ativado: false,
+  });
+  assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 0);
+  assert.equal((await prisma.checkout_tentativas.findUnique({ where: { id: tentativa } })).status, 'aguardando');
   liveMode = false;
   erroFaturas = true;
   const retomar = '/demo/' + tentativa + '/retomar';
   await chamar(dono, retomar, { somenteVerificar: true }, 503);
   assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 0);
-  const { reconciliarCheckout } = await import('../src/services/checkout.service.js');
   assert.equal((await reconciliarCheckout(tentativa, { dryRun: true, pagamentoId })).pagamento_aprovado, true);
   assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 0);
   const verificacoes = await Promise.all(Array.from({ length: 2 }, () =>
