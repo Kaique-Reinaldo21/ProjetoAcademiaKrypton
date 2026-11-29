@@ -102,6 +102,23 @@ test('gateway reutiliza preapproval, envia chave idempotente e só comprova paga
     });
     assert.equal(await obterPagamentoAprovado('assinatura-fixture', 'basico', opcoes), null);
   }
+  const assinatura = { collector_id: 11, payer_id: '22' };
+  for (const [participantes, vinculo] of [
+    // Mesmo os marcadores de teste fornecidos ao lado dos IDs não atestam o ambiente.
+    [{ collector_id: '11', payer: { id: 22, tags: ['test_user'] }, tags: ['test_user'] },
+      { coletor: 'coincide', pagador: 'coincide' }],
+    [{ collector_id: 11, payer: { id: 22, tags: ['normal'] } },
+      { coletor: 'coincide', pagador: 'coincide' }],
+    [{ collector_id: 33, payer: { id: 44 } }, { coletor: 'diverge', pagador: 'diverge' }],
+    [{ collector_id: {}, payer: null }, { coletor: 'inconclusivo', pagador: 'inconclusivo' }],
+  ]) {
+    pagamento = { ...pagamentoValido, ...participantes, live_mode: true };
+    assert.deepEqual(await diagnosticarPagamento('assinatura-fixture', 'basico', { ...opcoes, assinatura }), {
+      pagamento_aprovado: false, motivo: 'pagamento_incompativel', falhas_pagamento: ['live_mode_true'],
+      ambiente_contas: 'nao_comprovado', vinculos_identidade: [vinculo],
+    });
+    assert.equal(await obterPagamentoAprovado('assinatura-fixture', 'basico', opcoes), null);
+  }
   pagamento = { ...pagamentoValido, status: 'rejected', currency_id: 'USD' };
   assert.deepEqual((await diagnosticar()).falhas_pagamento, ['status_nao_aprovado', 'currency_id_diferente_de_brl']);
   pagamento = pagamentoValido;

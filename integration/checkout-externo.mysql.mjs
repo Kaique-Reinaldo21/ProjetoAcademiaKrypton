@@ -180,6 +180,7 @@ test('checkout externo local integra APIs com provedor mock e exige pagamento de
   assert.deepEqual(await reconciliarCheckout(tentativa, { dryRun: true }), {
     status: 'diagnostico', assinatura: 'authorized', pagamento_aprovado: false,
     motivo: 'pagamento_incompativel', falhas_pagamento: ['live_mode_true'], plano_ativado: false,
+    ambiente_contas: 'nao_comprovado', vinculos_identidade: [{ coletor: 'inconclusivo', pagador: 'inconclusivo' }],
   });
   assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 0);
   assert.equal((await prisma.checkout_tentativas.findUnique({ where: { id: tentativa } })).status, 'aguardando');

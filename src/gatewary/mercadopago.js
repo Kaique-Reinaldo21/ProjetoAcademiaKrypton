@@ -176,7 +176,19 @@ function validarPagamentoTeste(pagamento, idEsperado, valorEsperado) {
   return falhas;
 }
 
-async function verificarPagamentoAssinatura(id, tipo, { pagamentoId } = {}) {
+function compararIdentidades(idAssinatura, idPagamento) {
+  const normalizar = id => {
+    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return String(id);
+    if (typeof id === 'string' && /^[1-9][0-9]{0,99}$/.test(id)) return id;
+    return null;
+  };
+  const esperado = normalizar(idAssinatura);
+  const recebido = normalizar(idPagamento);
+  if (!esperado || !recebido) return 'inconclusivo';
+  return esperado === recebido ? 'coincide' : 'diverge';
+}
+
+async function verificarPagamentoAssinatura(id, tipo, { pagamentoId, assinatura } = {}) {
   const plano = PLANOS_MP[tipo];
   if (!plano) return { motivo: 'plano_invalido' };
   const teste = emTesteMercadoPago();
@@ -187,6 +199,7 @@ async function verificarPagamentoAssinatura(id, tipo, { pagamentoId } = {}) {
   ];
   let motivo = 'faturas_nao_encontradas';
   const falhasPagamento = new Set();
+  const vinculosIdentidade = new Map();
   for await (const faturas of paginas) {
     if (!Array.isArray(faturas)) return { motivo: 'formato_de_faturas_invalido' };
     if (faturas.length && motivo === 'faturas_nao_encontradas') motivo = 'fatura_elegivel_nao_encontrada';
@@ -204,6 +217,11 @@ async function verificarPagamentoAssinatura(id, tipo, { pagamentoId } = {}) {
         const falhas = validarPagamentoTeste(pagamento, faturaPagamentoId, plano.valor);
         if (falhas.length) {
           motivo = 'pagamento_incompativel';
+          if (assinatura && pagamento.live_mode === true) {
+            const coletor = compararIdentidades(assinatura.collector_id, pagamento.collector_id);
+            const pagador = compararIdentidades(assinatura.payer_id, pagamento.payer?.id);
+            vinculosIdentidade.set(coletor + '/' + pagador, { coletor, pagador });
+          }
           falhas.forEach(falha => falhasPagamento.add(falha));
           continue;
         }
@@ -215,7 +233,14 @@ async function verificarPagamentoAssinatura(id, tipo, { pagamentoId } = {}) {
       } };
     }
   }
-  return { motivo, ...(falhasPagamento.size && { falhas_pagamento: [...falhasPagamento] }) };
+  return {
+    motivo,
+    ...(falhasPagamento.size && { falhas_pagamento: [...falhasPagamento] }),
+    ...(vinculosIdentidade.size && {
+      vinculos_identidade: [...vinculosIdentidade.values()],
+      ambiente_contas: 'nao_comprovado',
+    }),
+  };
 }
 
 export async function obterPagamentoAprovado(id, tipo, opcoes) {

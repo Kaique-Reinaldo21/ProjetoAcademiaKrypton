@@ -330,7 +330,7 @@ async function reconciliarCheckout(tentativaId, { dryRun = false, somenteVerific
     let diagnostico = { pagamento_aprovado: false, motivo: 'assinatura_ainda_pendente' };
     if (assinatura.status === 'authorized') {
       if (externoTeste && diagnosticarPagamento) {
-        diagnostico = await diagnosticarPagamento(id, tentativa.tipo, { pagamentoId });
+        diagnostico = await diagnosticarPagamento(id, tentativa.tipo, { pagamentoId, assinatura });
       } else {
         const aprovado = await possuiPagamentoAprovado(id, tentativa.tipo, { pagamentoId });
         diagnostico = { pagamento_aprovado: aprovado,
