@@ -4,14 +4,93 @@ O checkout externo usa `POST /preapproval` para criar assinatura sem plano assoc
 
 Fontes oficiais: [assinatura pendente sem plano](https://www.mercadopago.com.br/developers/pt/docs/subscriptions/integration-configuration/subscription-no-associated-plan/pending-payments), [roteiro de testes de Assinaturas](https://www.mercadopago.com.br/developers/pt/news/2023/11/16/Questions-on-how-to-test-your-integration--), [SDK Node.js](https://github.com/mercadopago/sdk-nodejs).
 
-## Preparação
+## Baixar a branch e instalar
 
-1. Instale as dependências com `npm ci`. Crie o schema descartável `academia_kripton_checkout_test` no MySQL local. Use uma conta do MySQL com acesso a esse schema.
-2. Configure um arquivo local de ambiente ignorado pelo Git. Defina `NODE_ENV=development`, `PAYMENT_MODE=mp_test` e `DATABASE_URL` com `localhost`, `127.0.0.1` ou `[::1]`. A porta pode ser a do MySQL local, inclusive a padrão 3306. A URL deve usar `mysql://`, o schema reservado e nenhum parâmetro adicional. Não edite `demo-db.js`.
-3. Crie contas **de teste** distintas de vendedor e comprador no painel do Mercado Pago, ambas da região Brasil. Entre na conta de teste do vendedor e crie a aplicação de Assinaturas. Para o fluxo pendente, o roteiro oficial indica o Access Token da seção **Produção da aplicação da conta de vendedor de teste**. Use esse token em `MP_TEST_ACCESS_TOKEN` somente após conferir a identidade da conta de teste. Nunca use token de uma conta comercial. O prefixo do token não comprova o ambiente.
-4. Defina `MP_TEST_CREDENCIAL_CONFIRMADA=ASSINATURAS_TESTE` após conferir a conta e `MP_TEST_PAGADOR_EMAIL` com o e-mail exato do comprador de teste. Cadastre o aluno fictício com esse e-mail. Deixe ausentes `mercado_pago_access_token`, `RENDER`, `RENDER_EXTERNAL_HOSTNAME` e `DEMO_DEPLOYMENT`.
-5. Defina `MP_BACK_URL=https://SEU_HOST_DE_HOMOLOGACAO/checkout/success` usando um host HTTPS de homologação autorizado que aponte para a aplicação local. O modo de teste exige um nome de host HTTPS e rejeita o retorno HTTP em loopback que o código anterior aceitava. Configure um `JWT_SECRET` local.
-6. Com esse ambiente carregado no terminal, execute `npm run test:integration:migrate` para aplicar as migrations no schema reservado. Com um arquivo `.env`, a alternativa é `node --env-file=.env integration/migrate.mjs`. Se for testar o Básico, cadastre unidades no banco local com `npm run demo:unidades:local`. Inicie a aplicação com `npm start`.
+Use Git, Node.js 22 ou 24 com npm e MySQL **8** em execução local. No Windows, rode os blocos no PowerShell. Se `mysql.exe` não estiver no PATH, abra o cliente MySQL instalado ou chame o executável pelo caminho completo com `&`. No Linux, rode os blocos no terminal.
+
+Em ambos:
+
+```sh
+git clone --branch fix/checkout-mercadopago-teste-recuperacao --single-branch https://github.com/Kaique-Reinaldo21/ProjetoAcademiaKrypton.git krypton-mp-teste
+cd krypton-mp-teste
+npm ci
+```
+
+Crie o arquivo local em uma cópia nova do repositório. Se já tiver um `.env`, preserve-o e transfira somente as configurações de teste necessárias.
+
+**Windows (PowerShell)**
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+**Linux**
+
+```sh
+cp .env.example .env
+nano .env
+```
+
+## MySQL e ambiente local
+
+Em ambos os sistemas, conecte-se ao MySQL local como administrador. Ajuste `3306` se o serviço local usar outra porta. No Linux, se o administrador local autenticar por socket, use `sudo mysql` para executar o SQL de preparação.
+
+```sh
+mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u root -p
+```
+
+No cliente MySQL, execute o SQL abaixo na sua instância local. Troque `SENHA_LOCAL_ESCOLHIDA` por uma senha exclusiva. Se o usuário já existir, reutilize as credenciais locais desse usuário. O comando de criação do schema preserva os dados existentes.
+
+```sql
+CREATE DATABASE IF NOT EXISTS academia_kripton_checkout_test CHARACTER SET utf8mb4;
+CREATE USER 'krypton_mp_test'@'127.0.0.1' IDENTIFIED BY 'SENHA_LOCAL_ESCOLHIDA';
+GRANT ALL PRIVILEGES ON academia_kripton_checkout_test.* TO 'krypton_mp_test'@'127.0.0.1';
+EXIT;
+```
+
+No `.env`, ajuste estes valores. Codifique caracteres reservados na senha da URL, por exemplo `@` como `%40`. O host deve ser `localhost`, `127.0.0.1` ou `[::1]` e a URL deve ter o schema reservado sem parâmetros. Mantenha ausentes `RENDER`, `RENDER_EXTERNAL_HOSTNAME` e `DEMO_DEPLOYMENT` no ambiente do terminal.
+
+```dotenv
+PORT=3000
+NODE_ENV=development
+PAYMENT_MODE=mp_test
+DATABASE_URL="mysql://krypton_mp_test:SENHA_LOCAL_ESCOLHIDA@127.0.0.1:3306/academia_kripton_checkout_test"
+JWT_SECRET=SUBSTITUA_POR_UM_SEGREDO_LOCAL
+MP_TEST_ACCESS_TOKEN=
+MP_TEST_PAGADOR_EMAIL=
+MP_TEST_CREDENCIAL_CONFIRMADA=
+MP_BACK_URL=https://checkout-homologacao.example.invalid/checkout/success
+mercado_pago_access_token=
+```
+
+Gere um segredo local para `JWT_SECRET` e cole o resultado apenas no `.env`:
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+Crie contas **de teste** brasileiras distintas de vendedor e comprador. Entre na conta de vendedor de teste e crie a aplicação de Assinaturas. Para esse fluxo, o guia oficial indica o Access Token da seção **Produção da aplicação do vendedor de teste**. Coloque-o em `MP_TEST_ACCESS_TOKEN` após confirmar que a conta é de teste. Preencha `MP_TEST_PAGADOR_EMAIL` com o e-mail exato do comprador e `MP_TEST_CREDENCIAL_CONFIRMADA=ASSINATURAS_TESTE` após a conferência. Mantenha a credencial legada vazia e use somente dados de teste fornecidos pelo Mercado Pago.
+
+## Retorno HTTPS e execução
+
+Use um endereço HTTPS público de homologação autorizado que encaminhe requisições ao servidor local. Com o agente ngrok instalado e autenticado na sua conta de homologação, por exemplo, abra outro terminal e mantenha este comando rodando durante o teste em Windows ou Linux:
+
+```sh
+ngrok http 3000
+```
+
+Copie o endereço HTTPS de encaminhamento exibido pelo agente e acrescente `/checkout/success`, por exemplo `https://SEU-ENDERECO.ngrok-free.app/checkout/success`. Salve essa URL em `MP_BACK_URL`. A URL deve ter um nome de host público e o caminho exato, sem query ou fragmento. Se o endereço mudar, atualize o `.env` e reinicie a aplicação. Use o túnel somente com a instância local de testes e feche-o ao terminar. [Documentação do ngrok](https://ngrok.com/docs/getting-started/)
+
+Na pasta do projeto, execute os mesmos comandos em PowerShell e Linux:
+
+```sh
+node --env-file=.env integration/migrate.mjs
+npm run demo:unidades:local
+npm start
+```
+
+O segundo comando cadastra unidades fictícias para contratar o Básico. Com a aplicação e o túnel em execução, abra a URL de retorno no navegador. Sem identificador de assinatura, ela deve redirecionar para `/dashboard.html?pagamento=pendente`. Faça o login e inicie a compra pela origem local `http://localhost:3000`.
 
 ## Repetição do teste externo
 
@@ -21,12 +100,12 @@ Se houver recusa, anote apenas `statusHttp`, `codigo`, `motivo` e `recusaDefinit
 
 Para encerrar uma pendência conhecida, confirme a identidade e o cancelamento da assinatura no painel do vendedor de teste e repita a verificação no Krypton. A reserva local é encerrada apenas quando a API confirma cancelamento e uma consulta completa de faturas retorna total zero. Faturas existentes ou resultados inconclusivos exigem revisão individual. Tentativas antigas sem vínculo remoto suficiente também exigem revisão individual.
 
-Com o mesmo ambiente de teste carregado, o operador local pode usar:
+Na pasta do projeto, o operador local pode usar os mesmos comandos em PowerShell e Linux:
 
 ```text
-node scripts/reconciliar-checkout.js listar
-node scripts/reconciliar-checkout.js verificar <id-da-tentativa> --dry-run
-node scripts/reconciliar-checkout.js verificar <id-da-tentativa>
+node --env-file=.env scripts/reconciliar-checkout.js listar
+node --env-file=.env scripts/reconciliar-checkout.js verificar UUID_DA_TENTATIVA --dry-run
+node --env-file=.env scripts/reconciliar-checkout.js verificar UUID_DA_TENTATIVA
 ```
 
 O modo `--dry-run` é apenas de leitura. A associação de uma assinatura existente não faz outro POST ao provedor. O link de retomada aparece no checkout autenticado.
