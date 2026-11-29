@@ -2,7 +2,7 @@
 import 'dotenv/config';
 import { MercadoPagoConfig, PreApproval } from 'mercadopago';
 import { emTesteMercadoPago, urlExternaMercadoPago, validarCredencialTesteMercadoPago, validarPagadorTeste } from '../config/mercadopago-teste.js';
-import { ErroGatewayCheckout, classificarErroCriacao } from './erros-checkout.js';
+import { ErroGatewayCheckout, classificarErroGateway } from './erros-checkout.js';
 
 export const PLANOS_MP = Object.freeze({
   basico: { nome: 'Básico', valor: 89.00 },
@@ -24,7 +24,7 @@ function tokenGateway() {
 }
 
 function cliente() {
-  return new PreApproval(new MercadoPagoConfig({ accessToken: tokenGateway(), options: { redirect: 'error' } }));
+  return new PreApproval(new MercadoPagoConfig({ accessToken: tokenGateway(), options: { redirect: 'error', ...(emTesteMercadoPago() && { timeout: 12000 }) } }));
 }
 
 export function validarConfiguracaoCheckout() {
@@ -34,6 +34,8 @@ export function validarConfiguracaoCheckout() {
   try { url = new URL(process.env.MP_BACK_URL); } catch { falha('retorno_invalido'); }
   if (url.pathname !== '/checkout/success' || url.search || url.hash || url.username || url.password ||
       (url.protocol !== 'https:' && !(process.env.NODE_ENV !== 'production' && url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) falha('retorno_invalido');
+  if (emTesteMercadoPago() && (url.protocol !== 'https:' || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(url.hostname) ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) || url.hostname.endsWith('.localhost'))) falha('retorno_teste_https');
   if (process.env.NODE_ENV !== 'production' && (url.hostname.endsWith('.onrender.com') || ['academiakripton.com.br', 'www.academiakripton.com.br'].includes(url.hostname))) falha('retorno_producao');
   return url;
 }
@@ -47,7 +49,7 @@ export async function criarCheckoutAssinatura({ tipo, email, tentativaId }) {
   let assinatura;
   try {
     assinatura = await cliente().create({
-    requestOptions: { idempotencyKey: tentativaId },
+    requestOptions: { idempotencyKey: tentativaId, ...(emTesteMercadoPago() && { retries: 0 }) },
     body: {
       reason: 'Academia Krypton - Plano ' + plano.nome,
       payer_email: email,
@@ -63,7 +65,7 @@ export async function criarCheckoutAssinatura({ tipo, email, tentativaId }) {
     },
   });
   } catch (erro) {
-    throw classificarErroCriacao(erro);
+    throw classificarErroGateway(erro, { criacao: emTesteMercadoPago() });
   }
   if (typeof assinatura?.id !== 'string' || !/^[a-zA-Z0-9_-]{8,100}$/.test(assinatura.id) || !assinatura.init_point) {
     throw new ErroGatewayCheckout('resposta_incompleta', 'O provedor não concluiu o checkout. Entre em contato com o suporte antes de tentar novamente.');
@@ -76,7 +78,7 @@ export async function consultarAssinatura(id) {
   try {
     return await gateway.get({ id: String(id) });
   } catch (erro) {
-    throw classificarErroCriacao(erro);
+    throw classificarErroGateway(erro);
   }
 }
 
@@ -111,13 +113,27 @@ export async function consultarFatura(id) {
 
 async function apiMercadoPago(caminho) {
   const token = tokenGateway();
-  const resposta = await fetch('https://api.mercadopago.com' + caminho, {
-    headers: { Authorization: 'Bearer ' + token },
-    redirect: 'error',
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!resposta.ok) throw new Error('Erro ao consultar faturas no Mercado Pago (HTTP ' + resposta.status + ').');
-  return resposta.json();
+  try {
+    const resposta = await fetch('https://api.mercadopago.com' + caminho, {
+      headers: { Authorization: 'Bearer ' + token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resposta.ok) {
+      if (emTesteMercadoPago()) throw classificarErroGateway({ status: resposta.status });
+      throw new Error('Erro ao consultar faturas no Mercado Pago (HTTP ' + resposta.status + ').');
+    }
+    return await resposta.json();
+  } catch (erro) {
+    if (emTesteMercadoPago() && !(erro instanceof ErroGatewayCheckout)) throw classificarErroGateway(erro);
+    throw erro;
+  }
+}
+
+export async function assinaturaSemFaturas(id) {
+  const dados = await apiMercadoPago('/authorized_payments/search?preapproval_id=' + encodeURIComponent(id) + '&limit=1');
+  return dados?.paging?.offset === 0 && dados.paging.total === 0 &&
+    Array.isArray(dados.results) && dados.results.length === 0;
 }
 
 export async function obterPagamentoAprovado(id, tipo) {

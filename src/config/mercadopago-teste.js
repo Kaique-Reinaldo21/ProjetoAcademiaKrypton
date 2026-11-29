@@ -1,4 +1,3 @@
-import { validarModoDemo } from './demo-db.js';
 import { ErroGatewayCheckout } from '../gatewary/erros-checkout.js';
 
 const falhar = codigo => { throw new ErroGatewayCheckout(codigo, 'Mercado Pago de teste indisponível neste ambiente.'); };
@@ -9,8 +8,12 @@ export function emTesteMercadoPago(env = process.env) {
 
 export function validarBancoTesteMercadoPago(env = process.env) {
   if (!emTesteMercadoPago(env) || env.NODE_ENV !== 'development' || env.RENDER || env.RENDER_EXTERNAL_HOSTNAME || env.DEMO_DEPLOYMENT) falhar('mp_teste_ambiente');
-  try { validarModoDemo({ ...env, PAYMENT_MODE: 'demo' }); }
+  let url;
+  try { url = new URL(env.DATABASE_URL); }
   catch { falhar('mp_teste_banco'); }
+  if (url.protocol !== 'mysql:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+      url.pathname !== '/academia_kripton_checkout_test' || url.search || url.hash ||
+      env.DATABASE_URL.includes('?') || env.DATABASE_URL.includes('#')) falhar('mp_teste_banco');
 }
 
 export function validarCredencialTesteMercadoPago(env = process.env) {

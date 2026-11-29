@@ -7,10 +7,11 @@ import { checkoutMetodos } from '../services/checkout-metodos.service.js';
 import { fileURLToPath } from 'node:url';
 import authMiddleware from '../middleware/auth.js';
 import { servicoDemo, validarSimuladorCheckout } from '../services/checkout-demo.service.js';
-import { ErroGatewayCheckout } from '../gatewary/erros-checkout.js';
+import { ErroGatewayCheckout, resumirFalhaCheckout } from '../gatewary/erros-checkout.js';
 import {
   iniciarCheckout,
   consultarCheckout,
+  reconciliarCheckout,
   ErroCheckout,
 } from '../services/checkout.service.js';
 
@@ -22,7 +23,7 @@ function erroCheckout(res, error) {
     return res.status(error.status).json({ erro: error.message });
   }
   if (error instanceof ErroGatewayCheckout) {
-    console.error('Falha no checkout:', error.codigo);
+    console.error('Falha no checkout:', resumirFalhaCheckout(error));
     return res.status(503).json({ erro: error.message });
   }
   console.error('Falha no checkout: erro interno ou banco indisponível');
@@ -142,6 +143,23 @@ async function consultarTentativaExterna(usuarioId, id) {
   const { status } = await consultarCheckout(usuarioId, id);
   return { tipo: tentativa.tipo, status };
 }
+
+router.post('/demo/:id/retomar', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    validarBancoTesteMercadoPago();
+    if (!req.is('application/json') || req.get('Origin') !== `${req.protocol}://${req.get('host')}`) {
+      throw new ErroCheckout('Origem do checkout inválida.', 403);
+    }
+    const tentativa = await prisma.checkout_tentativas.findFirst({
+      where: { id: req.params.id, usuario_id: req.usuario.id, metodo: 'mercadopago' },
+      select: { id: true },
+    });
+    if (!tentativa) throw new ErroCheckout('Checkout não encontrado.', 404);
+    validarPagadorTeste(req.usuario.email);
+    return res.json(await reconciliarCheckout(tentativa.id));
+  } catch (error) { return erroCheckout(res, error); }
+});
 
 router.get('/demo/:id', async (req, res) => {
   res.set('Cache-Control', 'no-store');

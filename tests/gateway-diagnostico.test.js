@@ -2,7 +2,7 @@ import './setup-isolamento.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validarConfiguracaoCheckout } from '../src/gatewary/mercadopago.js';
-import { classificarErroCriacao } from '../src/gatewary/erros-checkout.js';
+import { classificarErroGateway } from '../src/gatewary/erros-checkout.js';
 
 test('valida URL de retorno e impede destinos de produção conhecidos em desenvolvimento', t => {
   const anterior = { ...process.env };
@@ -21,8 +21,8 @@ test('valida URL de retorno e impede destinos de produção conhecidos em desenv
 });
 
 test('classifica erros sem repassar dados privados do provedor', () => {
-  for (const [erro, codigo] of [[{ status: 400, message: 'Both payer and collector must be real or test users segredo' }, 'ambiente_pagador_incompativel'], [{ status: 401, message: 'segredo' }, 'credencial_recusada'], [{ status: 400, message: 'segredo' }, 'requisicao_recusada'], [{ status: 503, message: 'segredo' }, 'gateway_indisponivel']]) {
-    const resultado = classificarErroCriacao(erro);
+  for (const [erro, codigo] of [[{ status: 400, message: 'Both payer and collector must be real or test users segredo' }, 'requisicao_recusada'], [{ status: 401, message: 'segredo' }, 'credencial_recusada'], [{ status: 400, message: 'segredo' }, 'requisicao_recusada'], [{ status: 503, message: 'segredo' }, 'gateway_indisponivel']]) {
+    const resultado = classificarErroGateway(erro, { criacao: true });
     assert.equal(resultado.codigo, codigo);
     assert.doesNotMatch(resultado.message, /segredo/);
   }
@@ -35,4 +35,16 @@ test('gateway real bloqueia consultas em modo demo antes de usar rede', async t 
   const { consultarAssinatura, consultarFatura } = await import('../src/gatewary/mercadopago.js');
   await assert.rejects(consultarAssinatura('assinatura_123'), e => e.codigo === 'gateway_desativado_demo');
   await assert.rejects(consultarFatura('123'), e => e.codigo === 'gateway_desativado_demo');
+});
+
+test('classifica apenas sinais confirmados e descarta o conteúdo bruto do provedor', () => {
+  const dados = { status: 400, error: 'bad_request', causes: [{ description: 'Invalid back_url com segredo@example.invalid' }] };
+  const recusa = classificarErroGateway(dados, { criacao: true });
+  assert.deepEqual(recusa.diagnostico, { statusHttp: 400, motivo: 'retorno_invalido', recusaDefinitiva: true });
+  assert.doesNotMatch(JSON.stringify(recusa), /segredo|bad_request/);
+  for (const erro of [
+    { ...dados, status: 409 }, { ...dados, status: 500 }, { ...dados, error: 'idempotency_conflict' },
+    { status: 400, message: 'Unknown rejection' }, Object.assign(new Error('socket timeout'), { code: 'ETIMEDOUT' }),
+  ]) assert.equal(classificarErroGateway(erro, { criacao: true }).diagnostico.recusaDefinitiva, false);
+  assert.equal(classificarErroGateway(dados).diagnostico.recusaDefinitiva, false);
 });

@@ -7,16 +7,22 @@ const env = {
   PAYMENT_MODE: 'mp_test', NODE_ENV: 'development',
   DATABASE_URL: 'mysql://fixture:ficticio@127.0.0.1:3307/academia_kripton_checkout_test',
   MP_TEST_ACCESS_TOKEN: 'somente-fixture', MP_TEST_CREDENCIAL_CONFIRMADA: 'ASSINATURAS_TESTE',
-  MP_TEST_PAGADOR_EMAIL: 'comprador@example.invalid', MP_BACK_URL: 'http://127.0.0.1:3000/checkout/success',
+  MP_TEST_PAGADOR_EMAIL: 'comprador@example.invalid', MP_BACK_URL: 'https://homologacao.example.invalid/checkout/success',
   mercado_pago_access_token: '', RENDER: '', DEMO_DEPLOYMENT: '', RENDER_EXTERNAL_HOSTNAME: '',
 };
 
 test('modo externo exige opt-in, conta de teste e banco local dedicado', () => {
+  for (const destino of ['localhost', '127.0.0.1:3308', '[::1]:3309']) {
+    assert.doesNotThrow(() => validarCredencialTesteMercadoPago({ ...env,
+      DATABASE_URL: 'mysql://fixture:ficticio@' + destino + '/academia_kripton_checkout_test',
+    }));
+  }
   assert.equal(validarCredencialTesteMercadoPago(env).pagador, 'comprador@example.invalid');
   for (const alteracao of [
     { PAYMENT_MODE: 'demo' }, { NODE_ENV: 'production' }, { RENDER: 'true' }, { DEMO_DEPLOYMENT: 'academico_oficial' },
     { DATABASE_URL: env.DATABASE_URL.replace('127.0.0.1', '147.224.191.149') },
-    { DATABASE_URL: env.DATABASE_URL + '?socket=/tmp/mysql.sock' }, { MP_TEST_CREDENCIAL_CONFIRMADA: '' },
+    { DATABASE_URL: env.DATABASE_URL + '?socket=/tmp/mysql.sock' },
+    { DATABASE_URL: env.DATABASE_URL.replace('academia_kripton_checkout_test', 'krypton_oficial') }, { MP_TEST_CREDENCIAL_CONFIRMADA: '' },
     { MP_TEST_ACCESS_TOKEN: '' }, { mercado_pago_access_token: 'fixture-legado' },
   ]) assert.throws(() => validarCredencialTesteMercadoPago({ ...env, ...alteracao }), e => e.codigo.startsWith('mp_teste_'));
   assert.throws(() => validarPagadorTeste('outro@example.invalid', env), { codigo: 'mp_teste_pagador' });

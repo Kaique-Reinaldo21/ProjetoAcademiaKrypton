@@ -35,6 +35,8 @@ import authMiddleware from './src/middleware/auth.js';
 // Rota de Assinatura - Mercado Pago
 import { consultarFatura } from './src/gatewary/mercadopago.js';
 import { confirmarCheckoutPorAssinatura } from './src/services/checkout.service.js';
+import { ErroGatewayCheckout, resumirFalhaCheckout } from './src/gatewary/erros-checkout.js';
+import { emTesteMercadoPago, validarBancoTesteMercadoPago } from './src/config/mercadopago-teste.js';
 import { AVISO_TLS_DEMO, validarTlsBanco } from './src/services/checkout-demo.service.js';
 
 
@@ -95,7 +97,7 @@ app.get('/checkout/success', async (req, res) => {
     const situacao = resultado.status === 'confirmado' ? 'aprovado' : 'pendente';
     return res.redirect('/dashboard.html?pagamento=' + situacao);
   } catch (error) {
-    console.error('Erro no retorno do pagamento:', error);
+    console.error('Erro no retorno do pagamento:', resumirFalhaCheckout(error));
     return res.redirect('/dashboard.html?pagamento=pendente');
   }
 });
@@ -134,7 +136,7 @@ app.post('/api/webhooks/mercadopago', async (req, res) => {
     }
     return res.sendStatus(200);
   } catch (error) {
-    console.error('Erro ao processar webhook Mercado Pago:', error);
+    console.error('Erro ao processar webhook Mercado Pago:', resumirFalhaCheckout(error));
     return res.sendStatus(500);
   }
 });
@@ -227,6 +229,7 @@ app.use((err, req, res, next) => {
 async function iniciarServidor() {
   try {
     if (validarTlsBanco()) console.warn(AVISO_TLS_DEMO);
+    if (emTesteMercadoPago()) validarBancoTesteMercadoPago();
     await prisma.$connect();
 
     const pararWorker = await iniciarWorker(prisma);
@@ -258,6 +261,7 @@ async function iniciarServidor() {
     }
   } catch (err) {
     if (err.codigoConfiguracao) console.error('Configuração demo rejeitada:', err.codigoConfiguracao);
+    else if (err instanceof ErroGatewayCheckout) console.error('Falha na inicialização:', resumirFalhaCheckout(err));
     else console.error('Falha na inicialização:', diagnosticarInicializacao(err));
 
     process.exit(1);

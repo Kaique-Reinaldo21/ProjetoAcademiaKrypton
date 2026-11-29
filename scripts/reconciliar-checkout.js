@@ -9,6 +9,10 @@ try {
   }
   // Exige URL explícita antes de importar o gateway que carrega dotenv.
   validarDestinoAdministrativo(process.env.DATABASE_URL);
+  if (process.env.PAYMENT_MODE === 'mp_test') {
+    const { validarBancoTesteMercadoPago } = await import('../src/config/mercadopago-teste.js');
+    validarBancoTesteMercadoPago();
+  }
   ({ default: prisma } = await import('../src/lib/prisma.js'));
   if (comando === 'listar') {
     const tentativas = await prisma.checkout_tentativas.findMany({
@@ -19,10 +23,11 @@ try {
     console.log(JSON.stringify(tentativas, null, 2));
   } else {
     const { reconciliarCheckout } = await import('../src/services/checkout.service.js');
-    console.log(JSON.stringify(await reconciliarCheckout(id, { dryRun: opcao === '--dry-run' })));
+    const { url, ...resultado } = await reconciliarCheckout(id, { dryRun: opcao === '--dry-run' });
+    console.log(JSON.stringify(url ? { ...resultado, link_disponivel_no_checkout: true } : resultado));
   }
 } catch (error) {
-  console.error('Reconciliação não concluída:', error.message);
+  console.error('Reconciliação não concluída. Verifique o comando, a configuração local e a disponibilidade do provedor.');
   process.exitCode = 1;
 } finally {
   if (prisma) await prisma.$disconnect();

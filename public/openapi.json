@@ -6168,6 +6168,23 @@
         }
       }
     },
+    "/api/checkout/demo/{id}/retomar": {
+      "post": {
+        "tags": ["Checkout"],
+        "operationId": "retomarCheckoutMercadoPagoTeste",
+        "summary": "Verificar ou retomar uma tentativa externa de teste",
+        "description": "Disponível em mp_test para o titular da tentativa, com origem local e corpo JSON. Consulta o provedor sem criar assinatura. Pode devolver o link da assinatura pendente ou encerrar uma tentativa cancelada sem faturas.",
+        "security": [{"cookieAuth": []}, {"bearerAuth": []}],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}}},
+        "responses": {
+          "200": {"description": "Situação verificada, com URL de retomada quando disponível."},
+          "403": {"description": "Origem incompatível."},
+          "404": {"description": "Tentativa não encontrada."},
+          "503": {"description": "Ambiente de teste incompatível ou provedor indisponível."}
+        }
+      }
+    },
     "/api/checkout/demo/{id}/mercadopago": {
       "post": {
         "tags": [
