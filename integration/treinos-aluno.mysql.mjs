@@ -39,6 +39,11 @@ test('treinos exigem aluno, usam a data do servidor, isolam contas e não duplic
     assert.equal((await chamar(null)).status, 401);
     assert.equal((await chamar(admin, '/hoje', 'PUT')).status, 403);
     assert.equal((await chamar(a, '/hoje', 'PUT', 'https://example.invalid')).status, 403);
+    assert.equal((await chamar(a)).status, 403);
+    const { dataHojeAcademia } = await import('../src/services/elegibilidade-aluno.service.js');
+    await prisma.planos.createMany({ data: [a, b].map(usuario_id => ({
+      usuario_id, tipo: 'pro', inicio: dataHojeAcademia(),
+    })) });
     assert.equal((await chamar(a, '?semanas=-1')).status, 400);
     const respostas = await Promise.all([chamar(a, '/hoje', 'PUT'), chamar(a, '/hoje', 'PUT')]);
     assert.deepEqual(respostas.map(r => r.status), [204, 204]);

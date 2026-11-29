@@ -12,6 +12,8 @@ import {
 } from '../gatewary/mercadopago.js';
 
 import { ErroCheckout } from '../lib/erro-checkout.js';
+import { concluirAuditoriaMatricula } from './auditoria-matricula.service.js';
+import { dataHojeAcademia } from './elegibilidade-aluno.service.js';
 
 export { ErroCheckout };
 
@@ -24,7 +26,7 @@ export function criarServicoCheckout({ prisma, criarCheckoutAssinatura, consulta
 const metodo = simulado ? 'mercadopago_simulado' : 'mercadopago';
 const pagamentoDemoId = id => 'demo_mp_' + id;
 
-async function iniciarCheckout(usuarioId, tipo, unidadeIdInformada) {
+async function iniciarCheckout(usuarioId, tipo, unidadeIdInformada, registrarInicio) {
   if (typeof tipo !== 'string' || !Object.hasOwn(PLANOS_MP, tipo)) {
     throw new ErroCheckout('Selecione um plano válido (basico, pro ou elite).');
   }
@@ -102,6 +104,7 @@ async function iniciarCheckout(usuarioId, tipo, unidadeIdInformada) {
     } });
   }
 
+  if (checkoutDemo) await registrarInicio?.(tx, id);
   return { usuario, tentativa, checkoutDemo };
   }, { isolationLevel: 'ReadCommitted' });
 
@@ -169,6 +172,7 @@ async function confirmarCheckoutPorAssinatura(preapprovalId) {
         where: { mp_payment_id: pagamentoDemoId(tentativa.id) },
         data: { status: 'rejected', atualizado_em: new Date() },
       });
+      await concluirAuditoriaMatricula(tx, tentativa.usuario_id, tentativa.id);
       return 'recusado';
     });
     return { status };
@@ -208,10 +212,9 @@ async function confirmarCheckoutPorAssinatura(preapprovalId) {
       where: { usuario_id: usuario.id, ativo: true },
       data: { ativo: false },
     });
-    const inicio = new Date();
-    inicio.setHours(0, 0, 0, 0);
+    const inicio = dataHojeAcademia();
     const vencimento = new Date(inicio);
-    vencimento.setDate(vencimento.getDate() + 30);
+    vencimento.setUTCDate(vencimento.getUTCDate() + 30);
 
     const planoCriado = await tx.planos.create({
       data: {
@@ -229,6 +232,7 @@ async function confirmarCheckoutPorAssinatura(preapprovalId) {
         where: { mp_payment_id: pagamentoDemoId(tentativa.id) },
         data: { plano_id: planoCriado.id, status: 'approved', atualizado_em: new Date() },
       });
+      await concluirAuditoriaMatricula(tx, usuario.id, tentativa.id);
     } else await tx.transacoes_pagamento.create({ data: {
       mp_payment_id: pago.id, mp_preapproval_id: preapprovalId,
       usuario_id: usuario.id, tentativa_id: tentativa.id, plano_id: planoCriado.id,
@@ -316,6 +320,9 @@ async function consultarCheckout(usuarioId, tentativaId) {
   if (!tentativa) throw new ErroCheckout('Checkout não encontrado.', 404);
   if (tentativa.status === 'aguardando' && tentativa.mp_preapproval_id) {
     return confirmarCheckoutPorAssinatura(tentativa.mp_preapproval_id);
+  }
+  if (simulado && ['confirmado', 'recusado'].includes(tentativa.status)) {
+    await concluirAuditoriaMatricula(prisma, Number(usuarioId), tentativaId);
   }
   return { status: tentativa.status };
 }

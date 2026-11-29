@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -15,6 +16,7 @@ const { default: express } = await import('express');
 const { default: jwt } = await import('jsonwebtoken');
 const { default: prisma } = await import('../src/lib/prisma.js');
 const { default: admin } = await import('../src/routes/admin.routes.js');
+const { criarRotasProfissionais } = await import('../src/routes/perfis-profissionais.routes.js');
 const { default: checkout } = await import('../src/routes/checkout.routes.js');
 const { confirmarCheckoutPorAssinatura, reconciliarCheckout } = await import('../src/services/checkout.service.js');
 const { consultarAssinatura } = await import('../src/gatewary/mercadopago.js');
@@ -23,9 +25,15 @@ test('métodos acadêmicos compartilham reserva e isolam confirmação e histór
   const [{ db, versao }] = await prisma.$queryRaw`SELECT DATABASE() AS db, VERSION() AS versao`;
   assert.equal(db, 'academia_kripton_checkout_test');
   assert.match(versao, /^8\./);
+  const url = new URL(validarUrlTeste(process.env.DATABASE_URL));
+  const executarSql = sql => execFileSync('mysql',
+    ['--no-defaults', '--protocol=TCP', '--host=' + url.hostname, '--port=' + (url.port || '3306'),
+      '--user=' + decodeURIComponent(url.username), url.pathname.slice(1), '-e', sql],
+    { env: { ...process.env, MYSQL_PWD: decodeURIComponent(url.password), MYSQL_TEST_LOGIN_FILE: '/dev/null' } });
   const app = express();
   app.use(express.json());
   app.use('/api/checkout', checkout);
+  app.use('/api/profissionais', criarRotasProfissionais());
   app.use('/api/admin', admin);
   const server = app.listen(0, '127.0.0.1');
   const ids = [];
@@ -52,6 +60,44 @@ test('métodos acadêmicos compartilham reserva e isolam confirmação e histór
       return conta;
     }
     const dono = await criarConta(), outro = await criarConta(), operador = await criarConta('admin');
+    const recepcao = await criarConta('recepcao');
+    await prisma.usuarios.update({ where: { id: recepcao.id }, data: { profissional_ativo: true } });
+    const presencial = await criarConta();
+    const rota = '/api/profissionais/recepcao/matricula-simulada';
+    const selecao = { aluno_id: presencial.id, tipoPlano: 'elite', metodo: 'mercadopago_simulado' };
+    const { revisao } = await (await request(rota + '/revisar', recepcao, selecao)).json();
+    assert.ok(revisao);
+    const criarMatricula = () => request(rota, recepcao, { ...selecao, confirmacao: true, revisao });
+    executarSql(`CREATE TRIGGER falha_inicio_mp BEFORE INSERT ON auditoria_contas
+      FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'falha de teste'`);
+    try {
+      assert.equal((await criarMatricula()).status, 500);
+      assert.equal(await prisma.checkout_tentativas.count({ where: { usuario_id: presencial.id } }), 0);
+      assert.equal(await prisma.transacoes_pagamento.count({ where: { usuario_id: presencial.id } }), 0);
+    } finally {
+      executarSql(`DROP TRIGGER falha_inicio_mp`);
+    }
+    const aberta = await criarMatricula();
+    assert.equal(aberta.status, 201);
+    const { tentativaId } = await aberta.json();
+    const codigo = tentativaId.replaceAll('-', '');
+    const confirmar = () => request(rota + '/' + tentativaId + '/confirmar', recepcao, { acao: 'aprovar', confirmacao: true });
+    executarSql(`CREATE TRIGGER falha_fim_mp BEFORE UPDATE ON auditoria_contas
+      FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'falha de teste'`);
+    try {
+      assert.equal((await confirmar()).status, 500);
+      assert.equal(await prisma.planos.count({ where: { usuario_id: presencial.id } }), 0);
+      assert.equal((await prisma.transacoes_pagamento.findFirst({ where: { tentativa_id: tentativaId } })).status, 'pending');
+      assert.equal((await prisma.auditoria_contas.findFirst({ where: { usuario_id: presencial.id } })).evento, 'mat-' + codigo);
+      assert.ok((await (await request(rota + '/pendentes', recepcao)).json()).tentativas.some(t => t.id === tentativaId));
+    } finally {
+      executarSql(`DROP TRIGGER falha_fim_mp`);
+    }
+    assert.equal((await (await confirmar()).json()).status, 'approved');
+    assert.equal((await (await confirmar()).json()).status, 'approved');
+    assert.equal(await prisma.planos.count({ where: { usuario_id: presencial.id } }), 1);
+    assert.equal((await prisma.auditoria_contas.findFirst({ where: { usuario_id: presencial.id } })).evento, 'mat-ok:' + codigo);
+
     const anterior = await prisma.planos.create({ data: { usuario_id: dono.id, tipo: 'pro', ativo: true } });
     const escolher = await api('', dono, { tipoPlano: 'elite', escolherMetodo: true });
     assert.equal(escolher.status, 200);
@@ -133,6 +179,7 @@ test('métodos acadêmicos compartilham reserva e isolam confirmação e histór
     server.close();
     try {
       await prisma.transacoes_pagamento.deleteMany({ where: { usuario_id: { in: ids } } });
+      await prisma.auditoria_contas.deleteMany({ where: { usuario_id: { in: ids } } });
       await prisma.usuarios.deleteMany({ where: { id: { in: ids } } });
     } finally {
       await prisma.$disconnect();
