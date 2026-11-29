@@ -6,6 +6,7 @@ import {
   criarCheckoutAssinatura,
   consultarAssinatura,
   possuiPagamentoAprovado,
+  diagnosticarPagamento,
   obterPagamentoAprovado,
   buscarAssinaturasPorPagador,
   assinaturaSemFaturas,
@@ -24,7 +25,7 @@ export const camposHistoricoPagamento = {
   tentativa: { select: { tipo: true, metodo: true } },
 };
 
-export function criarServicoCheckout({ prisma, criarCheckoutAssinatura, consultarAssinatura, possuiPagamentoAprovado, obterPagamentoAprovado, buscarAssinaturasPorPagador, assinaturaSemFaturas, validarConfiguracaoCheckout, validarPagador, origemFinanceira = () => 'mercadopago', simulado = false }) {
+export function criarServicoCheckout({ prisma, criarCheckoutAssinatura, consultarAssinatura, possuiPagamentoAprovado, diagnosticarPagamento, obterPagamentoAprovado, buscarAssinaturasPorPagador, assinaturaSemFaturas, validarConfiguracaoCheckout, validarPagador, origemFinanceira = () => 'mercadopago', simulado = false }) {
 const metodo = simulado ? 'mercadopago_simulado' : 'mercadopago';
 const pagamentoDemoId = id => 'demo_mp_' + id;
 
@@ -151,7 +152,12 @@ async function pagadorConfere(assinatura, usuario, tentativa, resultados) {
     correspondentes[0].payer_id === assinatura.payer_id;
 }
 
-async function confirmarCheckoutPorAssinatura(preapprovalId) {
+function recorrenciaConfere(recorrencia, plano) {
+  return Boolean(plano && recorrencia?.frequency === 1 && recorrencia.frequency_type === 'months' &&
+    recorrencia.currency_id === 'BRL' && Number(recorrencia.transaction_amount) === plano.valor);
+}
+
+async function confirmarCheckoutPorAssinatura(preapprovalId, { pagamentoId } = {}) {
   if (typeof preapprovalId !== 'string' || !/^[a-zA-Z0-9_-]{8,120}$/.test(preapprovalId)) {
     throw new ErroCheckout('Identificador de assinatura inválido.');
   }
@@ -167,7 +173,8 @@ async function confirmarCheckoutPorAssinatura(preapprovalId) {
   if (
     String(assinatura.id) !== preapprovalId ||
     (assinatura.status !== 'authorized' && !(simulado && assinatura.status === 'canceled')) ||
-    assinatura.external_reference !== tentativa.id
+    assinatura.external_reference !== tentativa.id ||
+    (!simulado && emTesteMercadoPago() && !recorrenciaConfere(assinatura.auto_recurring, PLANOS_MP[tentativa.tipo]))
   ) {
     return { status: 'aguardando' };
   }
@@ -176,6 +183,7 @@ async function confirmarCheckoutPorAssinatura(preapprovalId) {
     where: { id: tentativa.usuario_id },
     select: { id: true, email: true },
   });
+  if (usuario?.email && validarPagador) validarPagador(usuario.email);
   if (!usuario?.email || !await pagadorConfere(assinatura, usuario, tentativa)) {
     throw new ErroCheckout('Dados do pagador incompatíveis com a tentativa.', 409);
   }
@@ -199,7 +207,7 @@ async function confirmarCheckoutPorAssinatura(preapprovalId) {
     return { status };
   }
 
-  const pago = await obterPagamentoAprovado(preapprovalId, tentativa.tipo);
+  const pago = await obterPagamentoAprovado(preapprovalId, tentativa.tipo, { pagamentoId });
   if (!pago || typeof pago.id !== 'string' || !/^[1-9][0-9]{0,99}$/.test(pago.id) || pago.status !== 'approved' || pago.moeda !== 'BRL' || pago.valor_centavos !== Math.round(PLANOS_MP[tentativa.tipo]?.valor * 100)) return { status: 'aguardando' };
 
   const status = await prisma.$transaction(async tx => {
@@ -267,7 +275,11 @@ async function confirmarCheckoutPorAssinatura(preapprovalId) {
 }
 
 // Retorna motivos operacionais sem criar cobranças nem liberar reservas incertas.
-async function reconciliarCheckout(tentativaId, { dryRun = false } = {}) {
+async function reconciliarCheckout(tentativaId, { dryRun = false, somenteVerificar = false, pagamentoId } = {}) {
+  if (pagamentoId !== undefined && (simulado || !emTesteMercadoPago() ||
+      typeof pagamentoId !== 'string' || !/^[1-9][0-9]{0,99}$/.test(pagamentoId))) {
+    throw new ErroCheckout('Identificador de pagamento inválido para esta operação.');
+  }
   const tentativa = await prisma.checkout_tentativas.findUnique({ where: { id: tentativaId, metodo } });
   if (!tentativa) return { status: 'desconhecido' };
   if (!['pendente', 'aguardando'].includes(tentativa.status)) return { status: tentativa.status };
@@ -294,18 +306,16 @@ async function reconciliarCheckout(tentativaId, { dryRun = false } = {}) {
   }
   const assinatura = candidatos[0];
   const id = assinatura?.id;
-  const recorrencia = assinatura?.auto_recurring;
   const externoTeste = !simulado && emTesteMercadoPago();
+  let validacao;
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{8,100}$/.test(id) ||
-      (tentativa.mp_preapproval_id && id !== tentativa.mp_preapproval_id) ||
-      assinatura.external_reference !== tentativa.id ||
-      assinatura.reason !== 'Academia Krypton - Plano ' + plano.nome ||
-      recorrencia?.frequency !== 1 || recorrencia?.frequency_type !== 'months' ||
-      recorrencia?.currency_id !== 'BRL' || Number(recorrencia?.transaction_amount) !== plano.valor ||
-      !['pending', 'authorized', ...(externoTeste ? ['canceled'] : [])].includes(assinatura.status) ||
-      !await pagadorConfere(assinatura, usuario, tentativa, resultados)) {
-    return { status: 'revisao_manual', motivo: 'dados_incompativeis' };
-  }
+      (tentativa.mp_preapproval_id && id !== tentativa.mp_preapproval_id)) validacao = 'id_assinatura';
+  else if (assinatura.external_reference !== tentativa.id) validacao = 'referencia_tentativa';
+  else if (assinatura.reason !== 'Academia Krypton - Plano ' + plano.nome ||
+      !recorrenciaConfere(assinatura.auto_recurring, plano)) validacao = 'plano_ou_recorrencia';
+  else if (!['pending', 'authorized', ...(externoTeste ? ['canceled'] : [])].includes(assinatura.status)) validacao = 'status_assinatura';
+  else if (!await pagadorConfere(assinatura, usuario, tentativa, resultados)) validacao = 'pagador';
+  if (validacao) return { status: 'revisao_manual', motivo: 'dados_incompativeis', ...(externoTeste && { validacao }) };
   if (assinatura.status === 'canceled') {
     if (!await assinaturaSemFaturas(id)) return { status: 'revisao_manual', motivo: 'faturas_presentes_ou_inconclusivas' };
     if (dryRun) return { status: 'diagnostico', assinatura: 'canceled', encerramento_seguro: true };
@@ -317,10 +327,17 @@ async function reconciliarCheckout(tentativaId, { dryRun = false } = {}) {
     return { status: 'recusado' };
   }
   if (dryRun) {
-    const pagamentoAprovado = assinatura.status === 'authorized'
-      ? await possuiPagamentoAprovado(id, tentativa.tipo)
-      : false;
-    return { status: 'diagnostico', assinatura: assinatura.status, pagamento_aprovado: pagamentoAprovado, plano_ativado: false };
+    let diagnostico = { pagamento_aprovado: false, motivo: 'assinatura_ainda_pendente' };
+    if (assinatura.status === 'authorized') {
+      if (externoTeste && diagnosticarPagamento) {
+        diagnostico = await diagnosticarPagamento(id, tentativa.tipo, { pagamentoId });
+      } else {
+        const aprovado = await possuiPagamentoAprovado(id, tentativa.tipo, { pagamentoId });
+        diagnostico = { pagamento_aprovado: aprovado,
+          motivo: aprovado ? 'pagamento_elegivel' : 'pagamento_elegivel_nao_encontrado' };
+      }
+    }
+    return { status: 'diagnostico', assinatura: assinatura.status, ...diagnostico, plano_ativado: false };
   }
   if (!tentativa.mp_preapproval_id) {
     const associacao = await prisma.checkout_tentativas.updateMany({
@@ -344,10 +361,11 @@ async function reconciliarCheckout(tentativaId, { dryRun = false } = {}) {
     }
   }
   if (externoTeste && assinatura.status === 'pending') {
+    if (somenteVerificar || pagamentoId) return { status: 'aguardando', motivo: 'assinatura_ainda_pendente' };
     if (!assinatura.init_point) return { status: 'aguardando', motivo: 'link_indisponivel' };
     return { status: 'aguardando', url: urlExternaMercadoPago(assinatura.init_point) };
   }
-  return confirmarCheckoutPorAssinatura(id);
+  return confirmarCheckoutPorAssinatura(id, { pagamentoId });
 }
 
 async function consultarCheckout(usuarioId, tentativaId) {
@@ -369,6 +387,6 @@ async function consultarCheckout(usuarioId, tentativaId) {
 }
 
 export const { iniciarCheckout, confirmarCheckoutPorAssinatura, consultarCheckout, reconciliarCheckout } = criarServicoCheckout({
-  prisma, criarCheckoutAssinatura, consultarAssinatura, possuiPagamentoAprovado, obterPagamentoAprovado, buscarAssinaturasPorPagador, assinaturaSemFaturas, validarConfiguracaoCheckout,
+  prisma, criarCheckoutAssinatura, consultarAssinatura, possuiPagamentoAprovado, diagnosticarPagamento, obterPagamentoAprovado, buscarAssinaturasPorPagador, assinaturaSemFaturas, validarConfiguracaoCheckout,
   validarPagador: validarPagadorTeste, origemFinanceira: () => emTesteMercadoPago() ? 'mercadopago_test' : 'mercadopago',
 });

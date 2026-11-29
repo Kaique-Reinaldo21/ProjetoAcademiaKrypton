@@ -36,7 +36,7 @@ import authMiddleware from './src/middleware/auth.js';
 import { consultarFatura } from './src/gatewary/mercadopago.js';
 import { confirmarCheckoutPorAssinatura } from './src/services/checkout.service.js';
 import { ErroGatewayCheckout, resumirFalhaCheckout } from './src/gatewary/erros-checkout.js';
-import { emTesteMercadoPago, validarBancoTesteMercadoPago } from './src/config/mercadopago-teste.js';
+import { emTesteMercadoPago, retornoLocalMercadoPago, validarBancoTesteMercadoPago } from './src/config/mercadopago-teste.js';
 import { AVISO_TLS_DEMO, validarTlsBanco } from './src/services/checkout-demo.service.js';
 
 
@@ -90,15 +90,26 @@ app.use('/checkout-qr', criarRotasQrDemo());
 // Retorno do navegador: consulta o provedor; não considera a query como prova de pagamento.
 app.get('/checkout/success', async (req, res) => {
   if (process.env.PAYMENT_MODE === 'demo') return res.redirect('/dashboard.html');
+  let destinoLocal;
+  if (emTesteMercadoPago()) {
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    try {
+      validarBancoTesteMercadoPago();
+      destinoLocal = retornoLocalMercadoPago();
+    } catch (error) {
+      console.error('Erro no retorno do pagamento:', resumirFalhaCheckout(error));
+      return res.status(503).send('Abra o painel no endereço local em que você entrou.');
+    }
+  }
   try {
     const id = req.query.preapproval_id;
-    if (typeof id !== 'string') return res.redirect('/dashboard.html?pagamento=pendente');
+    if (typeof id !== 'string') return res.redirect(destinoLocal || '/dashboard.html?pagamento=pendente');
     const resultado = await confirmarCheckoutPorAssinatura(id);
     const situacao = resultado.status === 'confirmado' ? 'aprovado' : 'pendente';
-    return res.redirect('/dashboard.html?pagamento=' + situacao);
+    return res.redirect(destinoLocal || '/dashboard.html?pagamento=' + situacao);
   } catch (error) {
     console.error('Erro no retorno do pagamento:', resumirFalhaCheckout(error));
-    return res.redirect('/dashboard.html?pagamento=pendente');
+    return res.redirect(destinoLocal || '/dashboard.html?pagamento=pendente');
   }
 });
 

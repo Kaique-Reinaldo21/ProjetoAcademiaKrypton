@@ -20,6 +20,7 @@ let situacaoExterna = 'authorized';
 let modoCriacao;
 let buscasVazias = false;
 let temFaturas = false;
+let erroFaturas = false;
 let pagadorBusca = 123456;
 let posts = 0;
 const checkoutUrl = 'https://www.mercadopago.com.br/subscriptions/checkout?fixture=1';
@@ -52,12 +53,17 @@ globalThis.fetch = async (input, opts) => {
       auto_recurring: { frequency: 1, frequency_type: 'months', currency_id: 'BRL', transaction_amount: 149 },
     });
   }
-  if (url.pathname === '/authorized_payments/search' && url.searchParams.get('limit') === '1') {
-    return Response.json({ paging: { offset: 0, total: temFaturas ? 1 : 0 }, results: temFaturas ? [{ id: 1 }] : [] });
+  if (url.pathname === '/authorized_payments/search') {
+    assert.equal(url.searchParams.has('limit'), false);
+    if (erroFaturas && !url.searchParams.has('payment_id')) return Response.json({ message: 'Bad request' }, { status: 400 });
+    if (url.searchParams.has('payment_id')) assert.equal(url.searchParams.get('payment_id'), pagamentoId);
+    else assert.equal(url.searchParams.get('preapproval_id'), assinatura);
+    const results = situacaoExterna === 'canceled'
+      ? (temFaturas ? [{ id: 1 }] : [])
+      : [{ preapproval_id: assinatura, payment: { id: pagamentoId, status: 'approved' },
+        currency_id: 'BRL', transaction_amount: 149 }];
+    return Response.json({ paging: { offset: 0, limit: 20, total: results.length }, results });
   }
-  if (url.pathname === '/authorized_payments/search') return Response.json({ results: [{
-    preapproval_id: assinatura, payment: { id: pagamentoId, status: 'approved' }, currency_id: 'BRL', transaction_amount: 149,
-  }] });
   assert.equal(url.pathname, '/v1/payments/' + pagamentoId);
   return Response.json({ id: pagamentoId, live_mode: liveMode, status: 'approved', currency_id: 'BRL', transaction_amount: 149 });
 };
@@ -163,9 +169,26 @@ test('checkout externo local integra APIs com provedor mock e exige pagamento de
   await chamar(dono, '/demo/' + tentativa, { acao: 'aprovar' }, 404);
   assert.equal((await chamar(dono, '/status/' + tentativa, null, 200)).status, 'aguardando');
   assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 0);
+  const historico = '/demo/historico';
+  const pendencias = await chamar(dono, historico, null, 200);
+  assert.equal(pendencias.length, 1);
+  assert.equal(pendencias[0].tentativa_id, tentativa);
+  assert.equal(pendencias[0].status, 'pending');
+  assert.deepEqual(await chamar(outro, historico, null, 200), []);
+  assert.equal(await prisma.transacoes_pagamento.count({ where: { usuario_id: dono.id } }), 0);
   liveMode = false;
-  assert.deepEqual(await chamar(dono, '/status/' + tentativa, null, 200),
-    { status: 'confirmado', origem: 'mercadopago_test', metodo: 'mercadopago' });
+  erroFaturas = true;
+  const retomar = '/demo/' + tentativa + '/retomar';
+  await chamar(dono, retomar, { somenteVerificar: true }, 503);
+  assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 0);
+  const { reconciliarCheckout } = await import('../src/services/checkout.service.js');
+  assert.equal((await reconciliarCheckout(tentativa, { dryRun: true, pagamentoId })).pagamento_aprovado, true);
+  assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 0);
+  const verificacoes = await Promise.all(Array.from({ length: 2 }, () =>
+    chamar(dono, retomar, { somenteVerificar: true, pagamentoId }, 200)));
+  assert.deepEqual(verificacoes.map(item => item.status), ['confirmado', 'confirmado']);
+  assert.equal(posts, totalAntes + 1, 'a recuperação consultou o pagamento existente sem um novo POST');
+  assert.deepEqual((await chamar(dono, historico, null, 200)).map(item => item.status), ['approved']);
   assert.equal((await chamar(dono, '/status/' + tentativa, null, 200)).status, 'confirmado');
   assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id, ativo: true } }), 1);
   assert.deepEqual(await prisma.transacoes_pagamento.findMany({

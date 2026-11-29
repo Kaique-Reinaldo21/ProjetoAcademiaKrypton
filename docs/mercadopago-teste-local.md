@@ -90,26 +90,42 @@ npm run demo:unidades:local
 npm start
 ```
 
-O segundo comando cadastra unidades fictícias para contratar o Básico. Com a aplicação e o túnel em execução, abra a URL de retorno no navegador. Sem identificador de assinatura, ela deve redirecionar para `/dashboard.html?pagamento=pendente`. Faça o login e inicie a compra pela origem local `http://localhost:3000`.
+O segundo comando cadastra unidades fictícias para contratar o Básico. Com a aplicação e o túnel em execução, abra a URL de retorno no navegador. O retorno abre `http://localhost:3000/dashboard.html#faturas` por padrão. Se o login foi feito por outro endereço de loopback, configure `MP_TEST_ORIGEM_LOCAL` com a origem exata, por exemplo `http://127.0.0.1:3000`. O navegador usa a sessão que já existe naquela origem.
 
-## Repetição do teste externo
+## Recuperar um pagamento existente
 
-Abra o endereço local da aplicação no navegador e entre como o aluno fictício, selecione um plano e escolha Mercado Pago API de teste. Confira o redirecionamento ao checkout hospedado e entre nele com a conta de comprador de teste. Use apenas dados e meios de pagamento de teste do Mercado Pago. Depois do retorno HTTPS, reabra o painel no mesmo endereço local em que fez login e acompanhe o status. A autorização por si só mantém a tentativa aguardando. A matrícula é ativada após a confirmação da primeira fatura de teste.
+1. Quando a atualização estiver disponível no remoto autorizado, execute `git switch fix/checkout-mercadopago-teste-recuperacao` e `git pull --ff-only`. Mantenha o `.env` com `PAYMENT_MODE=mp_test`, as mesmas credenciais de teste e o schema local `academia_kripton_checkout_test`. Reinicie com `npm start`.
+2. Entre pela mesma origem local usada no login e abra **Faturas**. Na linha **Mercado Pago teste externo** correspondente ao pagamento realizado, clique em **Verificar pagamento**. Essa ação só consulta a cobrança existente. Para recuperar a tentativa, o túnel pode ficar desligado.
+3. Se continuar pendente ou ocorrer erro, rode o diagnóstico abaixo. Use o UUID da tentativa existente no banco local.
 
-Se houver recusa, anote apenas `statusHttp`, `codigo`, `motivo` e `recusaDefinitiva` do terminal. Uma recusa reconhecida na criação encerra a reserva local. Conflitos de idempotência, erros de rede, timeouts e respostas inconclusivas mantêm a reserva. Em caso de 409, abra a tentativa pendente pelo painel e use **Verificar ou retomar no Mercado Pago**. A busca exige uma assinatura correspondente ao pagador, à referência e ao plano. Quando o detalhe não traz o e-mail, o Krypton cruza o ID do pagador com a busca filtrada pelo e-mail de teste. Uma busca vazia não prova ausência de assinatura.
+Os comandos funcionam em PowerShell e Linux com Node que ofereça `--env-file`.
 
-Para encerrar uma pendência conhecida, confirme a identidade e o cancelamento da assinatura no painel do vendedor de teste e repita a verificação no Krypton. A reserva local é encerrada apenas quando a API confirma cancelamento e uma consulta completa de faturas retorna total zero. Faturas existentes ou resultados inconclusivos exigem revisão individual. Tentativas antigas sem vínculo remoto suficiente também exigem revisão individual.
-
-Na pasta do projeto, o operador local pode usar os mesmos comandos em PowerShell e Linux:
-
-```text
-node --env-file=.env scripts/reconciliar-checkout.js listar
+```sh
 node --env-file=.env scripts/reconciliar-checkout.js verificar UUID_DA_TENTATIVA --dry-run
-node --env-file=.env scripts/reconciliar-checkout.js verificar UUID_DA_TENTATIVA
 ```
 
-O modo `--dry-run` é apenas de leitura. A associação de uma assinatura existente não faz outro POST ao provedor. O link de retomada aparece no checkout autenticado.
+Se o diagnóstico mostrar `pagamento_aprovado: true`, repita o comando sem `--dry-run` para registrar a confirmação e recarregue Faturas. O modo `--dry-run` só lê dados. O comando `listar` mostra até 100 tentativas pendentes locais.
+
+Se a busca de faturas pelo ID da assinatura falhar ou retornar vazia, obtenha no painel do vendedor de teste o **ID numérico do pagamento já realizado**. Acrescente `--pagamento=ID_NUMERICO` ao comando de verificação, começando em modo `--dry-run`. Esse filtro encontra a fatura pelo pagamento. A recuperação ainda precisa encontrar a assinatura correta na fatura e confirmar o pagamento no provedor. Antes de repetir qualquer pagamento, conclua a investigação da tentativa existente.
+
+## Diagnóstico das consultas
+
+| Operação no log | Recurso consultado | O que verificar |
+| --- | --- | --- |
+| `consultar_assinatura` | `GET /preapproval/{id}` | Detalhes da assinatura vinculada, referência local, pagador, valor, moeda e status `authorized`. |
+| `buscar_assinaturas` | `GET /preapproval/search?payer_email=…` | Vínculo por referência e ID do pagador quando necessário. Resposta paginada em `paging` e `results`. |
+| `buscar_faturas` | `GET /authorized_payments/search` | Filtro `preapproval_id` ou `payment_id`, com `paging` e `results`. Cada item contém o ID de assinatura e os dados do pagamento em `payment`. |
+| `consultar_fatura` | `GET /authorized_payments/{id}` | Consulta pelo ID da fatura recorrente quando indicada pelo webhook assinado. |
+| `consultar_pagamento` | `GET /v1/payments/{id}` | Consulta pelo ID do pagamento ligado à fatura. Exige aprovação, ausência de estorno, BRL, valor do plano e `live_mode: false`. |
+
+[Referência de Assinaturas do Mercado Pago](https://www.mercadopago.com.br/developers/pt/reference/online-payments/subscriptions/overview)
+
+Se houver erro, compartilhe os campos sanitizados `etapa`, `operacao`, `endpoint`, `statusHttp`, `codigo`, `codigoProvedor`, `motivo` e `recusaDefinitiva`, quando presentes. O endpoint é exibido como modelo, sem identificadores nem parâmetros. A saída omite o conteúdo bruto do provedor. O 400 registrado antes desta atualização não identificava a consulta. O log obtido numa nova verificação identifica a etapa que falhar, caso o erro persista.
+
+Uma resposta `dados_incompativeis` inclui a validação que falhou. Se a assinatura for válida e autorizada, o diagnóstico distingue uma busca vazia, faturas incompatíveis e um pagamento que não passou nas verificações. Faturas exibe tentativas pendentes vindas do banco local. O extrato passa a exibir a transação aprovada quando a confirmação é gravada.
+
+Para encerrar uma pendência, o Krypton exige confirmação de cancelamento da assinatura e uma resposta válida com total zero de faturas. Faturas existentes e respostas inconclusivas exigem revisão individual.
 
 ## Evidência
 
-As suítes automatizadas usam provedor simulado em memória e banco descartável. O teste contra a API externa depende da sessão com as duas contas de teste e de um retorno HTTPS autorizado. PIX Krypton e Mercado Pago simulado mantêm seus fluxos acadêmicos.
+As suítes usam respostas fictícias do provedor e MySQL local descartável. A consulta de uma tentativa existente depende do ambiente local e das credenciais de teste.

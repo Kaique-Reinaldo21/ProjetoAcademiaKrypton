@@ -40,8 +40,8 @@ test('gateway real bloqueia consultas em modo demo antes de usar rede', async t 
 test('classifica apenas sinais confirmados e descarta o conteúdo bruto do provedor', () => {
   const dados = { status: 400, error: 'bad_request', causes: [{ description: 'Invalid back_url com segredo@example.invalid' }] };
   const recusa = classificarErroGateway(dados, { criacao: true });
-  assert.deepEqual(recusa.diagnostico, { statusHttp: 400, motivo: 'retorno_invalido', recusaDefinitiva: true });
-  assert.doesNotMatch(JSON.stringify(recusa), /segredo|bad_request/);
+  assert.deepEqual(recusa.diagnostico, { statusHttp: 400, codigoProvedor: 'bad_request', motivo: 'retorno_invalido', recusaDefinitiva: true });
+  assert.doesNotMatch(JSON.stringify(recusa), /segredo/);
   for (const erro of [
     { ...dados, status: 409 }, { ...dados, status: 500 }, { ...dados, error: 'idempotency_conflict' },
     { status: 400, message: 'Unknown rejection' }, Object.assign(new Error('socket timeout'), { code: 'ETIMEDOUT' }),

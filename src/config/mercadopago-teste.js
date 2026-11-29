@@ -38,3 +38,13 @@ export function urlExternaMercadoPago(valor) {
       !/^(?:[a-z0-9-]+\.)*mercadopago\.com(?:\.br)?$/.test(url.hostname)) falhar('mp_url_invalida');
   return url.href;
 }
+
+export function retornoLocalMercadoPago(env = process.env) {
+  const padrao = 'http://localhost:' + (env.PORT || '3000');
+  let origem;
+  try { origem = new URL(env.MP_TEST_ORIGEM_LOCAL || padrao); }
+  catch { falhar('mp_teste_origem_local'); }
+  if (origem.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(origem.hostname) ||
+      origem.username || origem.password || origem.href !== origem.origin + '/') falhar('mp_teste_origem_local');
+  return origem.origin + '/dashboard.html#faturas';
+}

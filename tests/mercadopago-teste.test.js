@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validarCredencialTesteMercadoPago, validarPagadorTeste, urlExternaMercadoPago } from '../src/config/mercadopago-teste.js';
-import { criarCheckoutAssinatura, obterPagamentoAprovado, consultarFatura } from '../src/gatewary/mercadopago.js';
+import { retornoLocalMercadoPago, validarCredencialTesteMercadoPago, validarPagadorTeste, urlExternaMercadoPago } from '../src/config/mercadopago-teste.js';
+import { criarCheckoutAssinatura, obterPagamentoAprovado, consultarFatura, consultarAssinatura, buscarAssinaturasPorPagador } from '../src/gatewary/mercadopago.js';
 
 const env = {
   PAYMENT_MODE: 'mp_test', NODE_ENV: 'development',
@@ -42,12 +42,19 @@ test('gateway reutiliza preapproval, envia chave idempotente e só comprova paga
   });
   let chamadas = 0;
   let live_mode = true;
+  let falharCaminho;
+  let moeda = 'BRL';
+  let valor = 89;
+  let reembolso = 0;
   t.mock.method(globalThis, 'fetch', async (input, options) => {
     chamadas++;
     const url = new URL(input);
     assert.equal(url.hostname, 'api.mercadopago.com');
     const headers = new Headers(options.headers);
     assert.equal(headers.get('authorization'), 'Bearer somente-fixture');
+    if (url.pathname === falharCaminho) {
+      return Response.json({ error: 'bad_request', cause: [{ description: 'segredo@example.invalid' }] }, { status: 400 });
+    }
     if (url.pathname === '/preapproval/') {
       assert.equal(headers.get('x-idempotency-key'), 'tentativa-fixture');
       const body = JSON.parse(options.body);
@@ -56,12 +63,19 @@ test('gateway reutiliza preapproval, envia chave idempotente e só comprova paga
       assert.equal(body.payer_email, env.MP_TEST_PAGADOR_EMAIL);
       return Response.json({ id: 'assinatura-fixture', init_point: 'https://www.mercadopago.com.br/subscriptions/checkout?preapproval_id=fixture' });
     }
-    if (url.pathname === '/authorized_payments/search') return Response.json({ results: [{
-      preapproval_id: 'assinatura-fixture', payment: { id: 1234, status: 'approved' },
-      currency_id: 'BRL', transaction_amount: 89,
-    }] });
+    if (url.pathname === '/authorized_payments/search') {
+      assert.equal(url.searchParams.has('limit'), false);
+      const porPagamento = url.searchParams.has('payment_id');
+      if (porPagamento) assert.equal(url.searchParams.get('payment_id'), '1234');
+      else assert.equal(url.searchParams.get('preapproval_id'), 'assinatura-fixture');
+      const pagina = Number(url.searchParams.get('offset'));
+      return Response.json({ paging: { offset: pagina, limit: 1, total: porPagamento ? 1 : 2 }, results: [{
+        preapproval_id: pagina || porPagamento ? 'assinatura-fixture' : 'outra-assinatura',
+        payment: { id: 1234, status: 'approved' }, currency_id: 'BRL', transaction_amount: '89.00',
+      }] });
+    }
     assert.equal(url.pathname, '/v1/payments/1234');
-    return Response.json({ id: 1234, live_mode, status: 'approved', currency_id: 'BRL', transaction_amount: 89 });
+    return Response.json({ id: 1234, live_mode, status: 'approved', currency_id: moeda, transaction_amount: valor, transaction_amount_refunded: reembolso });
   });
   await assert.rejects(criarCheckoutAssinatura({ tipo: 'basico', email: 'terceiro@example.invalid', tentativaId: 'tentativa-fixture' }),
     { codigo: 'mp_teste_pagador' });
@@ -70,6 +84,32 @@ test('gateway reutiliza preapproval, envia chave idempotente e só comprova paga
   assert.equal(await obterPagamentoAprovado('assinatura-fixture', 'basico'), null);
   live_mode = false;
   assert.equal((await obterPagamentoAprovado('assinatura-fixture', 'basico')).id, '1234');
+  for (const [patchMoeda, patchValor, patchReembolso] of [['USD', 89, 0], ['BRL', 149, 0], ['BRL', 89, 10]]) {
+    [moeda, valor, reembolso] = [patchMoeda, patchValor, patchReembolso];
+    assert.equal(await obterPagamentoAprovado('assinatura-fixture', 'basico', { pagamentoId: '1234' }), null);
+  }
+  [moeda, valor, reembolso] = ['BRL', 89, 0];
+  assert.equal((await obterPagamentoAprovado('assinatura-fixture', 'basico', { pagamentoId: '1234' })).id, '1234');
+  const comprovar = () => obterPagamentoAprovado('assinatura-fixture', 'basico');
+  for (const [caminho, operacao, consulta] of [
+    ['/preapproval/assinatura-fixture', 'consultar_assinatura', () => consultarAssinatura('assinatura-fixture')],
+    ['/preapproval/search', 'buscar_assinaturas', () => buscarAssinaturasPorPagador(env.MP_TEST_PAGADOR_EMAIL)],
+    ['/authorized_payments/100', 'consultar_fatura', () => consultarFatura('100')],
+    ['/authorized_payments/search', 'buscar_faturas', comprovar],
+    ['/v1/payments/1234', 'consultar_pagamento', comprovar],
+  ]) {
+    falharCaminho = caminho;
+    await assert.rejects(consulta, erro => {
+      assert.match(erro.diagnostico.endpoint, /^GET \/(?:preapproval|authorized_payments|v1\/payments)/);
+      assert.doesNotMatch(erro.diagnostico.endpoint, /assinatura-fixture|1234|@/);
+      assert.equal(erro.diagnostico.codigoProvedor, 'bad_request');
+      assert.equal(erro.diagnostico.operacao, operacao);
+      assert.equal(erro.diagnostico.statusHttp, 400);
+      assert.equal(erro.diagnostico.recusaDefinitiva, false);
+      assert.doesNotMatch(JSON.stringify(erro), /segredo|somente-fixture/);
+      return true;
+    });
+  }
   process.env.RENDER = 'true';
   const total = chamadas;
   await assert.rejects(consultarFatura('1234'), { codigo: 'mp_teste_ambiente' });
@@ -98,4 +138,14 @@ test('controles de simulação recusam uma tentativa de assinatura externa', asy
   } };
   await assert.rejects(checkoutMetodos.simularResposta(externo.usuario_id, externo.id, 'aprovar', db), { status: 404 });
   assert.equal(escrita.mock.callCount(), 0);
+});
+
+test('retorno de homologação usa apenas uma origem loopback configurada', () => {
+  assert.equal(retornoLocalMercadoPago({}), 'http://localhost:3000/dashboard.html#faturas');
+  assert.equal(retornoLocalMercadoPago({ MP_TEST_ORIGEM_LOCAL: 'http://127.0.0.1:4321' }),
+    'http://127.0.0.1:4321/dashboard.html#faturas');
+  for (const origem of ['https://exemplo.invalid', 'http://localhost@exemplo.invalid',
+    'http://localhost/caminho', 'http://localhost/?token=abc', 'http://localhost/#hash']) {
+    assert.throws(() => retornoLocalMercadoPago({ MP_TEST_ORIGEM_LOCAL: origem }), { codigo: 'mp_teste_origem_local' });
+  }
 });
