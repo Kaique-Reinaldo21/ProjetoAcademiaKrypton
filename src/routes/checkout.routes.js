@@ -2,15 +2,16 @@ import express from 'express';
 import QRCode from 'qrcode';
 import prisma from '../lib/prisma.js';
 import { emTesteMercadoPago, validarBancoTesteMercadoPago, validarPagadorTeste } from '../config/mercadopago-teste.js';
-import { validarConfiguracaoCheckout } from '../gatewary/mercadopago.js';
+import { PLANOS_MP, validarConfiguracaoCheckout } from '../gatewary/mercadopago.js';
 import { checkoutMetodos } from '../services/checkout-metodos.service.js';
 import { fileURLToPath } from 'node:url';
 import authMiddleware from '../middleware/auth.js';
 import { servicoDemo, validarSimuladorCheckout } from '../services/checkout-demo.service.js';
-import { ErroGatewayCheckout } from '../gatewary/erros-checkout.js';
+import { ErroGatewayCheckout, resumirFalhaCheckout } from '../gatewary/erros-checkout.js';
 import {
   iniciarCheckout,
   consultarCheckout,
+  reconciliarCheckout,
   ErroCheckout,
 } from '../services/checkout.service.js';
 
@@ -22,7 +23,7 @@ function erroCheckout(res, error) {
     return res.status(error.status).json({ erro: error.message });
   }
   if (error instanceof ErroGatewayCheckout) {
-    console.error('Falha no checkout:', error.codigo);
+    console.error('Falha no checkout:', resumirFalhaCheckout(error));
     return res.status(503).json({ erro: error.message });
   }
   console.error('Falha no checkout: erro interno ou banco indisponível');
@@ -105,7 +106,25 @@ router.get('/status/:tentativaId', async (req, res) => {
 });
 
 router.get('/demo/historico', async (req, res) => {
-  try { return res.json(await servicoDemo.historico(req.usuario.id)); }
+  try {
+    if (!emTesteMercadoPago()) return res.json(await servicoDemo.historico(req.usuario.id));
+    validarBancoTesteMercadoPago();
+    res.set('Cache-Control', 'no-store');
+    const pendencias = await prisma.checkout_tentativas.findMany({
+      where: { usuario_id: req.usuario.id, metodo: 'mercadopago',
+        status: { in: ['pendente', 'aguardando'] }, transacoes_pagamento: { none: {} } },
+      select: { id: true, tipo: true, created_at: true },
+      orderBy: { created_at: 'desc' }, take: 100,
+    });
+    const historico = await servicoDemo.historico(req.usuario.id);
+    const transacionadas = new Set(historico.map(item => item.tentativa_id));
+    return res.json([...pendencias.filter(t => !transacionadas.has(t.id)).map(tentativa => ({
+      tentativa_id: tentativa.id, origem: 'mercadopago_test', status: 'pending',
+      criado_em: tentativa.created_at, moeda: 'BRL',
+      valor_centavos: Math.round(PLANOS_MP[tentativa.tipo].valor * 100),
+      tentativa: { tipo: tentativa.tipo },
+    })), ...historico]);
+  }
   catch (error) { return erroCheckout(res, error); }
 });
 router.get('/demo/planos/:tipo', (req, res) => {
@@ -142,6 +161,26 @@ async function consultarTentativaExterna(usuarioId, id) {
   const { status } = await consultarCheckout(usuarioId, id);
   return { tipo: tentativa.tipo, status };
 }
+
+router.post('/demo/:id/retomar', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    validarBancoTesteMercadoPago();
+    if (!req.is('application/json') || req.get('Origin') !== `${req.protocol}://${req.get('host')}`) {
+      throw new ErroCheckout('Origem do checkout inválida.', 403);
+    }
+    const tentativa = await prisma.checkout_tentativas.findFirst({
+      where: { id: req.params.id, usuario_id: req.usuario.id, metodo: 'mercadopago' },
+      select: { id: true },
+    });
+    if (!tentativa) throw new ErroCheckout('Checkout não encontrado.', 404);
+    validarPagadorTeste(req.usuario.email);
+    return res.json(await reconciliarCheckout(tentativa.id, {
+      somenteVerificar: req.body?.somenteVerificar === true,
+      pagamentoId: req.body?.pagamentoId,
+    }));
+  } catch (error) { return erroCheckout(res, error); }
+});
 
 router.get('/demo/:id', async (req, res) => {
   res.set('Cache-Control', 'no-store');

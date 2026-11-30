@@ -1,5 +1,5 @@
 import { montarNotificacoes } from './notificacoes.js';
-import { api, criarDadosAluno } from './aluno-dados.js';
+import { api, criarDadosAluno, enviar } from './aluno-dados.js';
 import { configurarMenu, elemento, erro, estado, icone } from './design-system.js';
 import { agendamentos, configuracoes, documentos, faturas, inicio, modulo } from './aluno-views.js';
 
@@ -88,36 +88,38 @@ function renderizar(navegacao = false) {
   abaAtual = chave;
 }
 
-async function verificarPagamento() {
-  const id = localStorage.getItem('checkout_tentativa_id');
+async function verificarPagamento(tentativaExterna) {
+  const id = tentativaExterna || localStorage.getItem('checkout_tentativa_id');
   if (!id || contexto.verificando) return;
   contexto.verificando = true;
   contexto.pagamento = { mensagem: 'Verificando pagamento…' };
   if (abaAtual === 'faturas') renderizar();
 
   try {
-    const dados = await api('/api/checkout/status/' + encodeURIComponent(id));
+    const dados = tentativaExterna
+      ? await enviar('/api/checkout/demo/' + encodeURIComponent(id) + '/retomar', { somenteVerificar: true })
+      : await api('/api/checkout/status/' + encodeURIComponent(id));
     const demo = ['demo', 'demo_mercadopago'].includes(dados.origem);
     if (dados.status === 'confirmado') {
-      localStorage.removeItem('checkout_tentativa_id');
+      if (localStorage.getItem('checkout_tentativa_id') === id) localStorage.removeItem('checkout_tentativa_id');
       contexto.pagamento = {
         mensagem: demo ? 'Simulação aprovada. Confira seu plano em Faturas.' : 'Pagamento confirmado. Confira seu plano em Faturas.',
         tom: 'positivo',
       };
       contexto.dados.invalidar('plano', 'historico');
     } else if (dados.status === 'recusado') {
-      localStorage.removeItem('checkout_tentativa_id');
+      if (localStorage.getItem('checkout_tentativa_id') === id) localStorage.removeItem('checkout_tentativa_id');
       contexto.pagamento = { mensagem: demo ? 'Simulação recusada. Seu plano não foi alterado.' : 'Pagamento recusado. Seu plano não foi alterado.', tom: 'erro' };
       contexto.dados.invalidar('historico');
     } else {
       contexto.pagamento = {
-        mensagem: demo ? 'Simulação pendente. Retome o checkout para concluir.' : 'Pagamento pendente. Seu plano permanece igual até a confirmação.',
+        mensagem: dados.status === 'revisao_manual' ? 'A tentativa requer revisão do suporte.' : demo ? 'Simulação pendente. Retome o checkout para concluir.' : 'Pagamento pendente. Seu plano permanece igual até a confirmação.',
         tom: 'atencao',
         ...(demo && { url: '/checkout-demo.html?tentativa=' + encodeURIComponent(id) }),
       };
     }
   } catch (falha) {
-    if (falha.status === 404) localStorage.removeItem('checkout_tentativa_id');
+    if (falha.status === 404 && localStorage.getItem('checkout_tentativa_id') === id) localStorage.removeItem('checkout_tentativa_id');
     contexto.pagamento = { mensagem: falha.status === 404 ? 'Esta tentativa não está mais disponível.' : 'Não foi possível verificar o pagamento. Tente novamente em Faturas.', tom: 'erro' };
   } finally {
     contexto.verificando = false;

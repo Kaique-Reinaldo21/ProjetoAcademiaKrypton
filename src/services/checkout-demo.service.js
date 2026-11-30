@@ -150,7 +150,7 @@ export function criarServicoDemo(db = prisma, validar = validarSimuladorCheckout
 
   async function historico(usuarioId) {
     validar();
-    return db.transacoes_pagamento.findMany({ where: { usuario_id: Number(usuarioId) }, select: camposHistoricoPagamento, orderBy: { criado_em: 'desc' }, take: 100 });
+    return db.transacoes_pagamento.findMany({ where: { usuario_id: Number(usuarioId) }, select: emTesteMercadoPago() ? { ...camposHistoricoPagamento, tentativa_id: true } : camposHistoricoPagamento, orderBy: { criado_em: 'desc' }, take: 100 });
   }
   return { iniciar, consultar, decidir, historico, gerarQr, confirmarQr };
 }

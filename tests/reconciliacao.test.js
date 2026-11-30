@@ -74,7 +74,7 @@ test('busca percorre páginas e falha se paginação for inconsistente', async t
   assert.equal((await buscarAssinaturasPorPagador('a@example.com')).length, 2);
   assert.deepEqual(offsets, [0, 1]);
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ paging: { total: 2, offset: 0, limit: 1 }, results: [] }) });
-  await assert.rejects(buscarAssinaturasPorPagador('a@example.com'), /incompleta/);
+  await assert.rejects(buscarAssinaturasPorPagador('a@example.com'), { codigo: 'resposta_invalida' });
 });
 
 test('dry-run consulta pagamento sem escrever ou abrir transação', async () => {
@@ -83,7 +83,7 @@ test('dry-run consulta pagamento sem escrever ou abrir transação', async () =>
   c.prisma.$transaction = async () => { throw new Error('transação indevida'); };
   const original = { ...c.t };
   assert.deepEqual(await c.service().reconciliarCheckout(c.t.id, { dryRun: true }), {
-    status: 'diagnostico', assinatura: 'authorized', pagamento_aprovado: true, plano_ativado: false,
+    status: 'diagnostico', assinatura: 'authorized', pagamento_aprovado: true, motivo: 'pagamento_elegivel', plano_ativado: false,
   });
   assert.deepEqual(c.t, original);
   c.mp.possuiPagamentoAprovado = async () => false;

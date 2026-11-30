@@ -13,6 +13,7 @@ const mensagem = document.getElementById('mensagem');
 const imagem = document.getElementById('qr');
 const copiar = document.getElementById('copiar');
 const renovar = document.getElementById('renovar');
+const retomarExterno = document.getElementById('retomar-externo');
 const validade = document.getElementById('validade');
 const botoes = [...document.querySelectorAll('[data-acao]')];
 const botoesMp = [...document.querySelectorAll('[data-resposta-mp]')];
@@ -47,6 +48,8 @@ function atualizarControles() {
   const expirado = Boolean(link && Date.now() >= expiraEm);
   metodos.disabled = Boolean(tentativa) || ocupada;
   continuar.disabled = ocupada;
+  retomarExterno.hidden = metodo !== 'mercadopago' || situacao.dataset.status !== 'pending';
+  retomarExterno.disabled = ocupada || encaminhando;
   imagem.hidden = !link || expirado;
   copiar.disabled = !link || expirado || ocupada || encaminhando;
   renovar.disabled = ocupada || encaminhando || situacao.dataset.status !== 'pending';
@@ -111,6 +114,27 @@ async function consultar(inicial = false) {
     atualizarControles();
   }
 }
+
+retomarExterno.addEventListener('click', async () => {
+  ocupada = true;
+  atualizarControles();
+  try {
+    const dados = await api(endpoint + '/retomar', { method: 'POST', body: '{}' });
+    if (dados.url) {
+      encaminhando = true;
+      location.assign(dados.url);
+    } else if (dados.status === 'recusado' || dados.status === 'confirmado') {
+      mostrarStatus(dados.status === 'confirmado' ? 'approved' : 'rejected');
+    } else {
+      mensagem.textContent = 'A tentativa continua reservada. Verifique no Mercado Pago ou solicite suporte.';
+    }
+  } catch (erro) {
+    mensagem.textContent = erro.message;
+  } finally {
+    ocupada = false;
+    atualizarControles();
+  }
+});
 
 renovar.addEventListener('click', gerar);
 copiar.addEventListener('click', async () => {

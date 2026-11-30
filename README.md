@@ -47,6 +47,12 @@ A documentação oficial reúne os guias de instalação e configuração, a arq
 - [Especificação OpenAPI no repositório](public/openapi.json)
 - [Guia de configuração local](docs/GUIA-FACULDADE.md)
 
+## Checkout acadêmico e homologação local
+
+O ambiente oficial usa `PAYMENT_MODE=demo`, com QR Code e Mercado Pago simulado. A integração externa `mp_test` é exclusiva de desenvolvimento, com MySQL local dedicado e IDs distintos para vendedor e comprador. Confira as duas contas no painel do Mercado Pago. Use uma conexão direta com o MySQL local, sem túneis ou proxies para o banco oficial.
+
+A homologação com mocks e MySQL 8 descartável confirmou a persistência da tentativa, um único plano e uma única transação com `live_mode: true`, inclusive após reconciliações concorrentes e repetição sequencial. [Guia técnico](docs/mercadopago-teste-local.md) · [Instruções do GitBook](docs/GITBOOK-ATUALIZACAO.md)
+
 ## Contexto acadêmico
 
 **Instituição:** FATEC Itaquera – Prof. Miguel Reale  

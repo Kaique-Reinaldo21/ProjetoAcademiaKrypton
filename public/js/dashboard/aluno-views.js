@@ -346,7 +346,7 @@ export function agendamentos(raiz, contexto) {
   atualizar();
 }
 
-function tabelaHistorico(lista) {
+function tabelaHistorico(lista, contexto) {
   const area = elemento('div', null, 'aluno-detalhe');
   if (!lista.length) {
     area.append(estado('Nenhuma transação registrada.'));
@@ -390,6 +390,13 @@ function tabelaHistorico(lista) {
       }
       const celula = elemento('td');
       celula.append(badge(...(situacoesTransacao[t.status] || [t.status])));
+      if (t.origem === 'mercadopago_test' && t.status === 'pending' && t.tentativa_id) {
+        const verificar = elemento('button', 'Verificar pagamento', 'kd-button');
+        verificar.type = 'button';
+        verificar.disabled = contexto.verificando;
+        verificar.addEventListener('click', () => contexto.verificarPagamento(t.tentativa_id));
+        celula.append(verificar);
+      }
       tr.append(celula);
       corpo.append(tr);
     }
@@ -462,7 +469,7 @@ export function faturas(raiz, contexto) {
   area.append(elemento('h2', 'Extrato de transações'), historico);
   raiz.append(resumo, area);
   carregar(plano, contexto, 'plano', p => plano.replaceChildren(detalhesPlano(p, contexto)));
-  carregar(historico, contexto, 'historico', lista => historico.replaceChildren(tabelaHistorico(lista)));
+  carregar(historico, contexto, 'historico', lista => historico.replaceChildren(tabelaHistorico(lista, contexto)));
 }
 
 export function configuracoes(raiz, contexto) {
