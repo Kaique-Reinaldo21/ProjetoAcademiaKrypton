@@ -15,7 +15,7 @@ Object.assign(process.env, {
   MP_BACK_URL: 'https://homologacao.example.invalid/checkout/success',
 });
 
-let tentativa, chamadas = 0, liveMode = true;
+let tentativa, chamadas = 0;
 let assinatura = randomUUID();
 let situacaoExterna = 'authorized';
 let modoCriacao;
@@ -74,7 +74,7 @@ globalThis.fetch = async (input, opts) => {
     return Response.json({ paging: { offset: 0, limit: 20, total: results.length }, results });
   }
   assert.equal(url.pathname, '/v1/payments/' + pagamentoId);
-  return Response.json({ id: pagamentoId, live_mode: liveMode, status: 'approved', status_detail: detalhePagamento,
+  return Response.json({ id: pagamentoId, live_mode: true, status: 'approved', status_detail: detalhePagamento,
     currency_id: 'BRL', transaction_amount: 149, transaction_amount_refunded: 0,
     collector_id: vendedorPagamentoId, payer: { id: pagadorPagamentoId, email: emailPagamento } });
 };
@@ -84,7 +84,7 @@ const { default: jwt } = await import('jsonwebtoken');
 const { default: prisma } = await import('../src/lib/prisma.js');
 const { default: checkout } = await import('../src/routes/checkout.routes.js');
 
-test('checkout externo local integra APIs com provedor mock e exige pagamento de teste', async t => {
+test('checkout externo com provedor mock reconcilia live_mode true de forma idempotente', async t => {
   const app = express();
   app.use(express.json());
   app.use('/api/checkout', checkout);
@@ -219,7 +219,6 @@ test('checkout externo local integra APIs com provedor mock e exige pagamento de
   detalhePagamento = 'accredited';
   assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 0);
   assert.equal((await prisma.checkout_tentativas.findUnique({ where: { id: tentativa } })).status, 'aguardando');
-  liveMode = false;
   erroFaturas = true;
   const retomar = '/demo/' + tentativa + '/retomar';
   await chamar(dono, retomar, { somenteVerificar: true }, 503);
@@ -229,6 +228,8 @@ test('checkout externo local integra APIs com provedor mock e exige pagamento de
   const verificacoes = await Promise.all(Array.from({ length: 2 }, () =>
     chamar(dono, retomar, { somenteVerificar: true, pagamentoId }, 200)));
   assert.deepEqual(verificacoes.map(item => item.status), ['confirmado', 'confirmado']);
+  assert.equal((await chamar(dono, retomar, { somenteVerificar: true, pagamentoId }, 200)).status, 'confirmado');
+  assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 1);
   assert.equal(posts, totalAntes + 1, 'a recuperação consultou o pagamento existente sem um novo POST');
   assert.deepEqual((await chamar(dono, historico, null, 200)).map(item => item.status), ['approved']);
   assert.equal((await chamar(dono, '/status/' + tentativa, null, 200)).status, 'confirmado');

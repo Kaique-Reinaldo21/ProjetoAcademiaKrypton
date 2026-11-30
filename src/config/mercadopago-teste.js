@@ -24,7 +24,7 @@ export function validarCredencialTesteMercadoPago(env = process.env) {
   const pagadorId = env.MP_TEST_PAGADOR_ID?.trim();
   if (env.MP_TEST_CREDENCIAL_CONFIRMADA !== 'ASSINATURAS_TESTE' || !token || !/^[^\s@]+@testuser\.com$/.test(pagador || '') ||
       !/^[1-9][0-9]{0,19}$/.test(vendedorId || '') || !/^[1-9][0-9]{0,19}$/.test(pagadorId || '') ||
-      env.mercado_pago_access_token?.trim()) falhar('mp_teste_credencial');
+      vendedorId === pagadorId || env.mercado_pago_access_token?.trim()) falhar('mp_teste_credencial');
   return { token, pagador, vendedorId, pagadorId };
 }
 

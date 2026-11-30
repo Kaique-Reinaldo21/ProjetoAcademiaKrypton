@@ -29,6 +29,8 @@ test('modo externo exige opt-in, conta de teste e banco local dedicado', () => {
     { MP_TEST_PAGADOR_EMAIL: 'aluno@example.com' },
     { MP_TEST_ACCESS_TOKEN: '' }, { mercado_pago_access_token: 'fixture-legado' },
   ]) assert.throws(() => validarCredencialTesteMercadoPago({ ...env, ...alteracao }), e => e.codigo.startsWith('mp_teste_'));
+  assert.throws(() => validarCredencialTesteMercadoPago({ ...env, MP_TEST_PAGADOR_ID: ' ' + env.MP_TEST_VENDEDOR_ID + ' ' }),
+    { codigo: 'mp_teste_credencial' });
   assert.throws(() => validarPagadorTeste('outro@example.invalid', env), { codigo: 'mp_teste_pagador' });
   for (const url of ['http://mercadopago.com.br', 'https://mercadopago.com.br.evil.invalid', 'https://x@mercadopago.com.br', 'https://mercadopago.com.br:3000']) {
     assert.throws(() => urlExternaMercadoPago(url), { codigo: 'mp_url_invalida' });
