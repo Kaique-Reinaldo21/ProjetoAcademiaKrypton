@@ -140,6 +140,10 @@ async function iniciarCheckout(usuarioId, tipo, unidadeIdInformada, registrarIni
 }
 
 async function pagadorConfere(assinatura, usuario, tentativa, resultados) {
+  if (!simulado && emTesteMercadoPago()) {
+    const pagadorTesteId = process.env.MP_TEST_PAGADOR_ID?.trim();
+    if (!pagadorTesteId || String(assinatura.payer_id) !== pagadorTesteId) return false;
+  }
   if (typeof assinatura.payer_email === 'string' && assinatura.payer_email) {
     return assinatura.payer_email.toLowerCase() === usuario.email.toLowerCase();
   }
@@ -174,6 +178,7 @@ async function confirmarCheckoutPorAssinatura(preapprovalId, { pagamentoId } = {
     String(assinatura.id) !== preapprovalId ||
     (assinatura.status !== 'authorized' && !(simulado && assinatura.status === 'canceled')) ||
     assinatura.external_reference !== tentativa.id ||
+    (!simulado && emTesteMercadoPago() && String(assinatura.collector_id) !== process.env.MP_TEST_VENDEDOR_ID?.trim()) ||
     (!simulado && emTesteMercadoPago() && !recorrenciaConfere(assinatura.auto_recurring, PLANOS_MP[tentativa.tipo]))
   ) {
     return { status: 'aguardando' };
@@ -313,6 +318,7 @@ async function reconciliarCheckout(tentativaId, { dryRun = false, somenteVerific
   else if (assinatura.external_reference !== tentativa.id) validacao = 'referencia_tentativa';
   else if (assinatura.reason !== 'Academia Krypton - Plano ' + plano.nome ||
       !recorrenciaConfere(assinatura.auto_recurring, plano)) validacao = 'plano_ou_recorrencia';
+  else if (externoTeste && String(assinatura.collector_id) !== process.env.MP_TEST_VENDEDOR_ID?.trim()) validacao = 'vendedor';
   else if (!['pending', 'authorized', ...(externoTeste ? ['canceled'] : [])].includes(assinatura.status)) validacao = 'status_assinatura';
   else if (!await pagadorConfere(assinatura, usuario, tentativa, resultados)) validacao = 'pagador';
   if (validacao) return { status: 'revisao_manual', motivo: 'dados_incompativeis', ...(externoTeste && { validacao }) };

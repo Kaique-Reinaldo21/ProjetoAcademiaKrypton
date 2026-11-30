@@ -20,9 +20,12 @@ export function validarCredencialTesteMercadoPago(env = process.env) {
   validarBancoTesteMercadoPago(env);
   const token = env.MP_TEST_ACCESS_TOKEN?.trim();
   const pagador = env.MP_TEST_PAGADOR_EMAIL?.trim().toLowerCase();
-  if (env.MP_TEST_CREDENCIAL_CONFIRMADA !== 'ASSINATURAS_TESTE' || !token || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pagador || '') ||
+  const vendedorId = env.MP_TEST_VENDEDOR_ID?.trim();
+  const pagadorId = env.MP_TEST_PAGADOR_ID?.trim();
+  if (env.MP_TEST_CREDENCIAL_CONFIRMADA !== 'ASSINATURAS_TESTE' || !token || !/^[^\s@]+@testuser\.com$/.test(pagador || '') ||
+      !/^[1-9][0-9]{0,19}$/.test(vendedorId || '') || !/^[1-9][0-9]{0,19}$/.test(pagadorId || '') ||
       env.mercado_pago_access_token?.trim()) falhar('mp_teste_credencial');
-  return { token, pagador };
+  return { token, pagador, vendedorId, pagadorId };
 }
 
 export function validarPagadorTeste(email, env = process.env) {

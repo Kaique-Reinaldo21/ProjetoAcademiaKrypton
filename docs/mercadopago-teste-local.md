@@ -59,6 +59,8 @@ DATABASE_URL="mysql://krypton_mp_test:SENHA_LOCAL_ESCOLHIDA@127.0.0.1:3306/acade
 JWT_SECRET=SUBSTITUA_POR_UM_SEGREDO_LOCAL
 MP_TEST_ACCESS_TOKEN=
 MP_TEST_PAGADOR_EMAIL=
+MP_TEST_VENDEDOR_ID=
+MP_TEST_PAGADOR_ID=
 MP_TEST_CREDENCIAL_CONFIRMADA=
 MP_BACK_URL=https://checkout-homologacao.example.invalid/checkout/success
 mercado_pago_access_token=
@@ -70,7 +72,11 @@ Gere um segredo local para `JWT_SECRET` e cole o resultado apenas no `.env`:
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-Crie contas **de teste** brasileiras distintas de vendedor e comprador. Entre na conta de vendedor de teste e crie a aplicação de Assinaturas. Para esse fluxo, o guia oficial indica o Access Token da seção **Produção da aplicação do vendedor de teste**. Coloque-o em `MP_TEST_ACCESS_TOKEN` após confirmar que a conta é de teste. Preencha `MP_TEST_PAGADOR_EMAIL` com o e-mail exato do comprador e `MP_TEST_CREDENCIAL_CONFIRMADA=ASSINATURAS_TESTE` após a conferência. Mantenha a credencial legada vazia e use somente dados de teste fornecidos pelo Mercado Pago.
+Crie contas **de teste** brasileiras distintas de vendedor e comprador. Entre na conta de vendedor de teste e crie a aplicação de Assinaturas. Para esse fluxo, o guia oficial indica o Access Token da seção **Produção da aplicação do vendedor de teste**. Coloque-o em `MP_TEST_ACCESS_TOKEN` após confirmar que a conta é de teste. Preencha `MP_TEST_PAGADOR_EMAIL` com o e-mail exato `@testuser.com` do comprador e `MP_TEST_VENDEDOR_ID` e `MP_TEST_PAGADOR_ID` com os IDs dessas contas de teste no Mercado Pago (não use o ID local do aluno). Configure `MP_TEST_CREDENCIAL_CONFIRMADA=ASSINATURAS_TESTE` somente após conferir os dois IDs. Mantenha a credencial legada vazia e use somente dados de teste fornecidos pelo Mercado Pago.
+
+No modo `mp_test`, a aplicação exige `NODE_ENV=development`, sem Render ou implantação de demonstração, e o banco MySQL local dedicado `academia_kripton_checkout_test`. Antes de criar uma assinatura ou aprovar um pagamento, ela consulta `/users/me` para conferir que o titular do token é o vendedor configurado. A confirmação também compara o vendedor da assinatura e do pagamento, o comprador (ID e e-mail), a referência da tentativa, o ID da assinatura, o ID numérico da fatura, o ID do pagamento e seus vínculos. Pagamentos só passam com aprovação, BRL, valor exato do plano e estorno igual a zero; a chave de idempotência existente continua vinculada à tentativa.
+
+**Limite da verificação:** a API confirma que os IDs e o token correspondem entre si, mas não fornece nesta integração um atestado verificável por código de que as contas são fictícias. `MP_TEST_CREDENCIAL_CONFIRMADA` e os IDs são uma confirmação operacional: confira-os na área **Contas de teste** do Mercado Pago e não use IDs de contas reais. A restrição ao modo de desenvolvimento e ao banco local reduz o alcance de um erro de configuração, mas não substitui essa conferência e não é proteção para publicar o modo `mp_test` em produção.
 
 ## Retorno HTTPS e execução
 
@@ -116,7 +122,7 @@ Se a busca de faturas pelo ID da assinatura falhar ou retornar vazia, obtenha no
 | `buscar_assinaturas` | `GET /preapproval/search?payer_email=…` | Vínculo por referência e ID do pagador quando necessário. Resposta paginada em `paging` e `results`. |
 | `buscar_faturas` | `GET /authorized_payments/search` | Filtro `preapproval_id` ou `payment_id`, com `paging` e `results`. Cada item contém o ID de assinatura e os dados do pagamento em `payment`. |
 | `consultar_fatura` | `GET /authorized_payments/{id}` | Consulta pelo ID da fatura recorrente quando indicada pelo webhook assinado. |
-| `consultar_pagamento` | `GET /v1/payments/{id}` | Consulta pelo ID do pagamento ligado à fatura. Exige aprovação, ausência de estorno, BRL, valor do plano e `live_mode: false`. |
+| `consultar_pagamento` | `GET /v1/payments/{id}` | Consulta pelo ID do pagamento ligado à fatura. Exige aprovação, ausência de estorno, BRL e valor do plano. `live_mode: true` só é aceito quando os IDs configurados de vendedor e pagador de teste e o e-mail do pagador coincidem com o pagamento. |
 
 [Referência de Assinaturas do Mercado Pago](https://www.mercadopago.com.br/developers/pt/reference/online-payments/subscriptions/overview)
 
@@ -124,7 +130,7 @@ Se houver erro, compartilhe os campos sanitizados `etapa`, `operacao`, `endpoint
 
 Uma resposta `dados_incompativeis` inclui a validação que falhou. Se a assinatura for válida e autorizada, o diagnóstico distingue uma busca vazia, faturas incompatíveis e um pagamento que não passou nas verificações. Faturas exibe tentativas pendentes vindas do banco local. O extrato passa a exibir a transação aprovada quando a confirmação é gravada.
 
-Quando o diagnóstico retornar `pagamento_incompativel`, consulte `falhas_pagamento`. A lista reúne as regras que falharam nos pagamentos consultados e contém apenas códigos fixos, sem valores retornados pela API. Os códigos `live_mode_true`, `live_mode_ausente` e `live_mode_invalido` distinguem um booleano verdadeiro, a ausência do campo e um valor de outro tipo. A confirmação continua exigindo o booleano `false`.
+Quando o diagnóstico retornar `pagamento_incompativel`, consulte `falhas_pagamento`. A lista reúne as regras que falharam nos pagamentos consultados e contém apenas códigos fixos, sem valores retornados pela API. `live_mode: true` só é aceito quando o titular do token, o vendedor da assinatura e do pagamento e o comprador da assinatura e do pagamento correspondem aos IDs configurados, e o e-mail do comprador também confere. Campo ausente, estorno, ID divergente ou ambiente fora do perfil local de teste é rejeitado. A correspondência de IDs não prova sozinha que as contas são fictícias; verifique-as na área Contas de teste antes de configurar o opt-in.
 
 O guia oficial do Mercado Pago para testar Assinaturas descreve o uso de credenciais de produção de uma aplicação criada pelo **vendedor de teste** com um **comprador de teste**. O guia não especifica qual valor `GET /v1/payments/{id}` devolve em `live_mode` para essa combinação. Use o diagnóstico sobre o pagamento já existente para verificar o campo. [Guia oficial de testes](https://www.mercadopago.com.br/developers/pt/news/2023/11/16/Questions-on-how-to-test-your-integration--)
 

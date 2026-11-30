@@ -117,7 +117,7 @@ test('consulta de pagamento filtra status, assinatura, moeda e valor sem rede', 
     assert.match(url, /preapproval_id=assinatura_123/);
     return { ok: true, json: async () => ({ results: faturas }) };
   };
-  const aprovada = { preapproval_id: 'assinatura_123', payment: { id: 12345, status: 'approved' }, currency_id: 'BRL', transaction_amount: 149 };
+  const aprovada = { id: 67890, preapproval_id: 'assinatura_123', payment: { id: 12345, status: 'approved' }, currency_id: 'BRL', transaction_amount: 149 };
   for (const alteracao of [{ payment: { status: 'pending' } }, { payment: { status: 'rejected' } }, { payment: { id: 12345, status: 'approved', status_detail: 'partially_refunded' } }, { payment: { status: 'approved' } }, { preapproval_id: 'outra' }, { currency_id: 'USD' }, { transaction_amount: 89 }]) {
     faturas = [{ ...aprovada, ...alteracao }];
     assert.equal(await possuiPagamentoAprovado('assinatura_123', 'pro'), false);

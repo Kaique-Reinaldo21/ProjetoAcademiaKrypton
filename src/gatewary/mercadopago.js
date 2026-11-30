@@ -47,6 +47,9 @@ export async function criarCheckoutAssinatura({ tipo, email, tentativaId }) {
 
   const url = validarConfiguracaoCheckout();
   validarPagadorTeste(email);
+  if (emTesteMercadoPago() && !await validarTitularCredencialTeste()) {
+    throw new ErroGatewayCheckout('mp_teste_titular_divergente', 'A credencial não pertence ao vendedor de teste configurado.');
+  }
   let assinatura;
   try {
     assinatura = await cliente().create({
@@ -121,7 +124,11 @@ export async function buscarAssinaturasPorPagador(email) {
 }
 
 export async function consultarFatura(id) {
-  return apiMercadoPago('consultar_fatura', '/authorized_payments/' + encodeURIComponent(String(id)));
+  bloquearGatewayNoDemo();
+  if (!idMercadoPagoValido(id)) throw respostaInvalida('consultar_fatura');
+  const fatura = await apiMercadoPago('consultar_fatura', '/authorized_payments/' + encodeURIComponent(String(id)));
+  if (!idMercadoPagoValido(fatura?.id) || String(fatura.id) !== String(id)) throw respostaInvalida('consultar_fatura');
+  return fatura;
 }
 
 async function apiMercadoPago(operacao, caminho) {
@@ -159,16 +166,39 @@ export async function assinaturaSemFaturas(id) {
   return false;
 }
 
-function validarPagamentoTeste(pagamento, idEsperado, valorEsperado) {
+async function validarTitularCredencialTeste() {
+  const { vendedorId } = validarCredencialTesteMercadoPago();
+  const titular = await apiMercadoPago('consultar_titular_credencial', '/users/me');
+  return idMercadoPagoValido(titular?.id) && String(titular.id) === vendedorId;
+}
+
+function idMercadoPagoValido(id) {
+  return (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ||
+    (typeof id === 'string' && /^[1-9][0-9]{0,19}$/.test(id));
+}
+
+async function validarPagamentoTeste(pagamento, idEsperado, valorEsperado) {
   const falhas = [];
-  if (pagamento.live_mode !== false) {
+  const { vendedorId, pagadorId, pagador } = validarCredencialTesteMercadoPago();
+  const titularConfere = await validarTitularCredencialTeste();
+  const vendedorConfere = idMercadoPagoValido(pagamento.collector_id) && String(pagamento.collector_id) === vendedorId;
+  const pagadorConfere = idMercadoPagoValido(pagamento.payer?.id) && String(pagamento.payer.id) === pagadorId &&
+    typeof pagamento.payer?.email === 'string' && pagamento.payer.email.trim().toLowerCase() === pagador;
+  if (!titularConfere) falhas.push('titular_credencial_divergente');
+  if (!vendedorConfere) falhas.push('vendedor_pagamento_divergente');
+  if (!pagadorConfere) falhas.push('pagador_pagamento_divergente');
+  const identidadeTesteConfirmada = Boolean(titularConfere && vendedorConfere && pagadorConfere);
+  if (pagamento.live_mode !== false && !(pagamento.live_mode === true && identidadeTesteConfirmada)) {
     falhas.push(pagamento.live_mode === true ? 'live_mode_true'
       : !Object.hasOwn(pagamento, 'live_mode') ? 'live_mode_ausente' : 'live_mode_invalido');
   }
   if (String(pagamento.id) !== String(idEsperado)) falhas.push('id_pagamento_divergente');
   if (pagamento.status !== 'approved') falhas.push('status_nao_aprovado');
-  if (pagamento.status_detail === 'partially_refunded') falhas.push('status_detail_estorno_parcial');
-  if (pagamento.transaction_amount_refunded != null && Number(pagamento.transaction_amount_refunded) !== 0) {
+  if (['partially_refunded', 'refunded'].includes(pagamento.status_detail)) {
+    falhas.push(pagamento.status_detail === 'refunded' ? 'status_detail_estornado' : 'status_detail_estorno_parcial');
+  }
+  if (typeof pagamento.transaction_amount_refunded !== 'number' || !Number.isFinite(pagamento.transaction_amount_refunded) ||
+      pagamento.transaction_amount_refunded !== 0) {
     falhas.push('transaction_amount_refunded_diferente_de_zero_ou_invalido');
   }
   if (pagamento.currency_id !== 'BRL') falhas.push('currency_id_diferente_de_brl');
@@ -205,16 +235,15 @@ async function verificarPagamentoAssinatura(id, tipo, { pagamentoId, assinatura 
     if (faturas.length && motivo === 'faturas_nao_encontradas') motivo = 'fatura_elegivel_nao_encontrada';
     for (const fatura of faturas) {
       const faturaPagamentoId = fatura?.payment?.id;
-      if (String(fatura?.preapproval_id) !== String(id) ||
+      if (!idMercadoPagoValido(fatura?.id) || String(fatura?.preapproval_id) !== String(id) ||
           (pagamentoId && String(faturaPagamentoId) !== pagamentoId) ||
-          fatura.payment?.status !== 'approved' || fatura.payment?.status_detail === 'partially_refunded' ||
-          !((typeof faturaPagamentoId === 'number' && Number.isSafeInteger(faturaPagamentoId) && faturaPagamentoId > 0) ||
-            (typeof faturaPagamentoId === 'string' && /^[1-9][0-9]{0,99}$/.test(faturaPagamentoId))) ||
+          fatura.payment?.status !== 'approved' || ['partially_refunded', 'refunded'].includes(fatura.payment?.status_detail) ||
+          !idMercadoPagoValido(faturaPagamentoId) ||
           fatura.currency_id !== 'BRL' || Number(fatura.transaction_amount) !== plano.valor) continue;
 
       if (teste) {
         const pagamento = await apiMercadoPago('consultar_pagamento', '/v1/payments/' + encodeURIComponent(String(faturaPagamentoId)));
-        const falhas = validarPagamentoTeste(pagamento, faturaPagamentoId, plano.valor);
+        const falhas = await validarPagamentoTeste(pagamento, faturaPagamentoId, plano.valor);
         if (falhas.length) {
           motivo = 'pagamento_incompativel';
           if (assinatura && pagamento.live_mode === true) {

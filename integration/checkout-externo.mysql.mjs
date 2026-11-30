@@ -6,10 +6,11 @@ import { validarUrlTeste } from './mysql-guard.mjs';
 
 validarUrlTeste(process.env.DATABASE_URL);
 const localFetch = globalThis.fetch;
-const comprador = randomUUID() + '@example.invalid';
+const comprador = randomUUID() + '@testuser.com';
 Object.assign(process.env, {
   NODE_ENV: 'development', PAYMENT_MODE: 'mp_test', JWT_SECRET: randomBytes(32).toString('hex'),
   MP_TEST_PAGADOR_EMAIL: comprador, MP_TEST_ACCESS_TOKEN: 'credencial-ficticia',
+  MP_TEST_VENDEDOR_ID: '654321', MP_TEST_PAGADOR_ID: '123456',
   MP_TEST_CREDENCIAL_CONFIRMADA: 'ASSINATURAS_TESTE', mercado_pago_access_token: '',
   MP_BACK_URL: 'https://homologacao.example.invalid/checkout/success',
 });
@@ -22,6 +23,13 @@ let buscasVazias = false;
 let temFaturas = false;
 let erroFaturas = false;
 let pagadorBusca = 123456;
+let titularId = 654321;
+let vendedorAssinaturaId = 654321;
+let vendedorPagamentoId = 654322;
+let pagadorPagamentoId = 123456;
+let emailPagamento = comprador;
+let idFatura = 7890123;
+let detalhePagamento = 'accredited';
 let posts = 0;
 const checkoutUrl = 'https://www.mercadopago.com.br/subscriptions/checkout?fixture=1';
 const pagamentoId = '8675309';
@@ -45,14 +53,15 @@ globalThis.fetch = async (input, opts) => {
   }
   if (url.pathname === '/preapproval/search') {
     return Response.json({ paging: { offset: 0, limit: 100, total: buscasVazias ? 0 : 1 },
-      results: buscasVazias ? [] : [{ id: assinatura, external_reference: tentativa, payer_id: pagadorBusca }] });
+      results: buscasVazias ? [] : [{ id: assinatura, external_reference: tentativa, payer_id: pagadorBusca, collector_id: vendedorAssinaturaId }] });
   }
   if (url.pathname === '/preapproval/' + assinatura) {
-    return Response.json({ id: assinatura, status: situacaoExterna, external_reference: tentativa, payer_id: 123456,
+    return Response.json({ id: assinatura, status: situacaoExterna, external_reference: tentativa, payer_id: 123456, collector_id: vendedorAssinaturaId,
       reason: 'Academia Krypton - Plano Pro', init_point: checkoutUrl,
       auto_recurring: { frequency: 1, frequency_type: 'months', currency_id: 'BRL', transaction_amount: 149 },
     });
   }
+  if (url.pathname === '/users/me') return Response.json({ id: titularId });
   if (url.pathname === '/authorized_payments/search') {
     assert.equal(url.searchParams.has('limit'), false);
     if (erroFaturas && !url.searchParams.has('payment_id')) return Response.json({ message: 'Bad request' }, { status: 400 });
@@ -60,12 +69,14 @@ globalThis.fetch = async (input, opts) => {
     else assert.equal(url.searchParams.get('preapproval_id'), assinatura);
     const results = situacaoExterna === 'canceled'
       ? (temFaturas ? [{ id: 1 }] : [])
-      : [{ preapproval_id: assinatura, payment: { id: pagamentoId, status: 'approved' },
+      : [{ id: idFatura, preapproval_id: assinatura, payment: { id: pagamentoId, status: 'approved', status_detail: detalhePagamento },
         currency_id: 'BRL', transaction_amount: 149 }];
     return Response.json({ paging: { offset: 0, limit: 20, total: results.length }, results });
   }
   assert.equal(url.pathname, '/v1/payments/' + pagamentoId);
-  return Response.json({ id: pagamentoId, live_mode: liveMode, status: 'approved', currency_id: 'BRL', transaction_amount: 149 });
+  return Response.json({ id: pagamentoId, live_mode: liveMode, status: 'approved', status_detail: detalhePagamento,
+    currency_id: 'BRL', transaction_amount: 149, transaction_amount_refunded: 0,
+    collector_id: vendedorPagamentoId, payer: { id: pagadorPagamentoId, email: emailPagamento } });
 };
 
 const { default: express } = await import('express');
@@ -179,9 +190,33 @@ test('checkout externo local integra APIs com provedor mock e exige pagamento de
   const { reconciliarCheckout } = await import('../src/services/checkout.service.js');
   assert.deepEqual(await reconciliarCheckout(tentativa, { dryRun: true }), {
     status: 'diagnostico', assinatura: 'authorized', pagamento_aprovado: false,
-    motivo: 'pagamento_incompativel', falhas_pagamento: ['live_mode_true'], plano_ativado: false,
-    ambiente_contas: 'nao_comprovado', vinculos_identidade: [{ coletor: 'inconclusivo', pagador: 'inconclusivo' }],
+    motivo: 'pagamento_incompativel', falhas_pagamento: ['vendedor_pagamento_divergente', 'live_mode_true'], plano_ativado: false,
+    ambiente_contas: 'nao_comprovado', vinculos_identidade: [{ coletor: 'diverge', pagador: 'coincide' }],
   });
+  vendedorPagamentoId = 654321;
+  assert.equal((await reconciliarCheckout(tentativa, { dryRun: true })).pagamento_aprovado, true,
+    'live_mode true só é aceito com titular, vendedor e comprador de teste vinculados');
+  vendedorPagamentoId = 654322;
+  titularId = 654322;
+  assert.deepEqual((await reconciliarCheckout(tentativa, { dryRun: true })).falhas_pagamento,
+    ['titular_credencial_divergente', 'vendedor_pagamento_divergente', 'live_mode_true']);
+  titularId = 654321;
+  vendedorPagamentoId = 654321;
+  pagadorPagamentoId = 999999;
+  assert.deepEqual((await reconciliarCheckout(tentativa, { dryRun: true })).falhas_pagamento,
+    ['pagador_pagamento_divergente', 'live_mode_true']);
+  pagadorPagamentoId = 123456;
+  idFatura = 'invalida';
+  assert.equal((await reconciliarCheckout(tentativa, { dryRun: true })).pagamento_aprovado, false);
+  idFatura = 7890123;
+  vendedorAssinaturaId = 654322;
+  assert.deepEqual(await reconciliarCheckout(tentativa, { dryRun: true }), {
+    status: 'revisao_manual', motivo: 'dados_incompativeis', validacao: 'vendedor',
+  });
+  vendedorAssinaturaId = 654321;
+  detalhePagamento = 'refunded';
+  assert.equal((await reconciliarCheckout(tentativa, { dryRun: true })).pagamento_aprovado, false);
+  detalhePagamento = 'accredited';
   assert.equal(await prisma.planos.count({ where: { usuario_id: dono.id } }), 0);
   assert.equal((await prisma.checkout_tentativas.findUnique({ where: { id: tentativa } })).status, 'aguardando');
   liveMode = false;
