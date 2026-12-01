@@ -5,7 +5,8 @@
   <p>
     <a href="https://projetoacademiakrypton.onrender.com/">Aplicação web</a> ·
     <a href="https://academia-krypton.gitbook.io/academia-krypton-docs/">Documentação oficial</a> ·
-    <a href="https://projetoacademiakrypton.onrender.com/api-docs.html">Referência da API</a>
+    <a href="https://projetoacademiakrypton.onrender.com/api-docs.html">Referência da API</a> ·
+    <a href="https://drive.google.com/file/d/1T6nbHeTBPJ_pVfFMplTKtmy17PutEmuQ/view?usp=sharing">Apresentação Acadêmica — Vídeo Demonstrativo</a>
   </p>
 </div>
 
